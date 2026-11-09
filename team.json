@@ -1,0 +1,50 @@
+{
+  "project_name": "FactAI Shield",
+  "project_title": "Hệ Thống Xác Minh Dữ Liệu & Kiểm Chứng Nguồn Tin Số",
+  "institution": "Trường THPT số 1 Đức Phổ",
+  "academic_year": "2025 - 2026",
+  "profiles": [
+    {
+      "id": "author_1",
+      "type": "author",
+      "role": "Tác giả dự án",
+      "name": "Võ Nguyễn Đăng Khôi",
+      "organization": "Trường THPT số 1 Đức Phổ",
+      "department": "",
+      "avatar_initial": "K",
+      "avatar_gradient": "linear-gradient(135deg, #06b6d4 0%, #6366f1 100%)",
+      "badge": "Lập trình viên & Thiết kế Kiến trúc",
+      "badge_class": "badge-developer",
+      "expertise": "Phát triển hệ thống Backend (FastAPI / Synchronous ORM), Xây dựng Pipeline AI Đa phương thức và Công cụ đối soát nguồn tin thời gian thực.",
+      "contact": "dangkhoiquangngai@gmail.com"
+    },
+    {
+      "id": "author_2",
+      "type": "author",
+      "role": "Thành viên dự án (cập nhật vai trò)",
+      "name": "Trần Gia Bảo",
+      "organization": "Trường THPT số 1 Đức Phổ",
+      "department": "",
+      "avatar_initial": "H",
+      "avatar_gradient": "linear-gradient(135deg, #06b6d4 0%, #6366f1 100%)",
+      "badge": "Thành viên nghiên cứu",
+      "badge_class": "badge-developer",
+      "expertise": "Phát triển ý tưởng, đề xuất các tính năng mới và thiết kế giao diện",
+      "contact": ""
+    },
+    {
+      "id": "advisor_1",
+      "type": "advisor",
+      "role": "Cố vấn chuyên môn",
+      "name": "Giáo Viên Hướng Dẫn KHKT",
+      "organization": "Trường THPT số 1 Đức Phổ",
+      "department": "",
+      "avatar_initial": "GV",
+      "avatar_gradient": "linear-gradient(135deg, #6366f1 0%, #a855f7 100%)",
+      "badge": "Giáo viên hướng dẫn",
+      "badge_class": "badge-advisor",
+      "expertise": "Định hướng phương pháp luận nghiên cứu khoa học, chuẩn hóa hồ sơ kỹ thuật và giám sát quy chuẩn an toàn đạo đức thông tin của dự án.",
+      "contact": "contact@thptso1ducpho.edu.vn"
+    }
+  ]
+}

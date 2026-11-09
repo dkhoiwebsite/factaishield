@@ -1,0 +1,7268 @@
+/* ==============================================================================
+   FACTAI SHIELD - CLIENT-SIDE JAVASCRIPT ENGINE (v4.0 FULL)
+   TÍCH HỢP: AI LIFECYCLE SYNC + MULTI-SESSION + GLOBAL AI LOCK + STREAMING
+   VẤN ĐỀ 2: REGENERATE STATE RESET
+   VẤN ĐỀ 4: STOP GENERATION HANDLER + LIFECYCLE SYNC
+   ============================================================================== */
+
+/* ==============================================================================
+   2. GLOBAL STATE REPOSITORY
+   ============================================================================== */
+let attachedFiles = [];
+let attachedUrls = [];
+let videoStream = null;
+let currentLimits = { max_prompt_words: 3500, max_files: 5, max_url_words: 3500, max_audio_words: 3500 };
+let cachedHistoryData = [];
+let cachedForumData = [];
+const deletedHistoryIds = new Set();
+const deletedForumPostIds = new Set();
+const deletedForumCommentIds = new Set();
+let historyFetchSequence = 0;
+let forumFetchSequence = 0;
+let adminReportsFetchSequence = 0;
+let pendingDedupMatch = null;
+
+// Diễn đàn - đính kèm
+let directForumFiles = [];
+let directForumUrls = [];
+let directForumPastedImages = [];
+
+// Bộ lọc 4 thẻ nhãn chuẩn
+let currentForumFilter = "ALL";
+let currentHistoryFilter = "ALL";
+
+// Phân trang
+let forumVisibleCount = 8;
+let historyVisibleCount = 8;
+const PAGE_STEP = 8;
+let forumRefreshTimer = null;
+let historyRefreshTimer = null;
+
+// Xác thực & Phân quyền
+let currentUser = null;
+let pendingAuthAction = null;
+let isAdminMode = false;
+let authStatusCheckInFlight = false;
+let authStatusRevision = 0;
+let adminMasterKey = "";
+let cachedAdminReports = [];
+let cachedAdminUsers = [];
+let cachedAdminPosts = [];
+let adminPostsOffset = 0;
+let adminPostsHasMore = false;
+let inboxSearchTimer = null;
+let inboxLoadSequence = 0;
+
+function markClientDeleted(deletedIds, itemId) {
+    if (itemId !== null && itemId !== undefined) {
+        deletedIds.add(String(itemId));
+    }
+}
+
+function isClientDeleted(deletedIds, itemId) {
+    return deletedIds.has(String(itemId ?? ''));
+}
+
+function filterDeletedForumPosts(posts) {
+    return posts
+        .filter(post => !isClientDeleted(deletedForumPostIds, post.id) &&
+            !isClientDeleted(deletedForumPostIds, post.origin_report_id))
+        .map(post => Array.isArray(post.comments)
+            ? {
+                ...post,
+                comments: post.comments.filter(comment =>
+                    !isClientDeleted(deletedForumCommentIds, comment.id)
+                )
+            }
+            : post);
+}
+
+const pendingRequestButtons = new WeakMap();
+const pendingActionButtonStates = new WeakMap();
+let pendingActionButton = null;
+let pendingActionTimeout = null;
+
+function trackPendingActionButton(button) {
+    if (!(button instanceof HTMLButtonElement) || button.disabled) return;
+    pendingActionButton = button;
+    pendingActionButtonStates.set(button, { wasDisabled: button.disabled });
+    window.clearTimeout(pendingActionTimeout);
+    pendingActionTimeout = window.setTimeout(() => {
+        if (pendingActionButton === button) {
+            pendingActionButton = null;
+            pendingActionButtonStates.delete(button);
+        }
+    }, 5000);
+}
+
+document.addEventListener('click', (event) => {
+    if (!(event.target instanceof Element)) return;
+    trackPendingActionButton(event.target.closest('button'));
+}, true);
+
+document.addEventListener('submit', (event) => {
+    trackPendingActionButton(event.submitter);
+}, true);
+
+const nativeFetch = window.fetch.bind(window);
+window.fetch = (input, init) => {
+    const requestUrl = input instanceof Request ? input.url : String(input);
+    const targetUrl = new URL(requestUrl, window.location.href);
+    const button = targetUrl.origin === window.location.origin ? pendingActionButton : null;
+    if (!button) return nativeFetch(input, init);
+
+    let state = pendingRequestButtons.get(button);
+    if (!state) {
+        state = {
+            count: 0,
+            wasDisabled: pendingActionButtonStates.get(button)?.wasDisabled ?? button.disabled,
+            releaseTimer: null,
+            spinner: null
+        };
+        pendingRequestButtons.set(button, state);
+    }
+
+    window.clearTimeout(state.releaseTimer);
+    state.count += 1;
+    if (!state.spinner) {
+        state.spinner = document.createElement('span');
+        state.spinner.className = 'button-request-spinner';
+        state.spinner.setAttribute('aria-hidden', 'true');
+        button.appendChild(state.spinner);
+    }
+    button.dataset.requestBusy = 'true';
+    button.setAttribute('aria-busy', 'true');
+    button.disabled = true;
+
+    return nativeFetch(input, init).finally(() => {
+        state.count = Math.max(0, state.count - 1);
+        if (state.count !== 0) return;
+        state.releaseTimer = window.setTimeout(() => {
+            button.removeAttribute('data-request-busy');
+            button.removeAttribute('aria-busy');
+            if (state.spinner?.isConnected) state.spinner.remove();
+            state.spinner = null;
+            button.disabled = state.wasDisabled;
+            pendingRequestButtons.delete(button);
+            if (pendingActionButton === button) {
+                pendingActionButton = null;
+                pendingActionButtonStates.delete(button);
+            }
+        }, 450);
+    });
+};
+
+function getHistoryCacheKey() {
+    return currentUser?.id ? `factai_history_cache:${currentUser.id}` : null;
+}
+
+function persistHistoryCache() {
+    const cacheKey = getHistoryCacheKey();
+    if (!cacheKey) return;
+    try {
+        localStorage.setItem(cacheKey, JSON.stringify(cachedHistoryData));
+    } catch (error) {
+        console.warn('[HISTORY CACHE] Could not persist the refreshed cache:', error);
+    }
+}
+
+function persistForumCache() {
+    try {
+        localStorage.setItem('factai_forum_cache', JSON.stringify(cachedForumData));
+    } catch (error) {
+        console.warn('[FORUM CACHE] Could not persist the refreshed cache:', error);
+    }
+}
+
+// Admin actions
+let pendingBanUserId = null;
+let pendingBanUsername = "";
+let pendingBanBtnEl = null;
+let pendingReportPostId = null;
+let pendingReportCommentId = null;
+
+// Quản lý Payload & Điều hướng
+const activeTaskPayloads = {};
+let activeWorkspaceReportId = null;
+let activeForumPostId = null;
+let currentlyModalReportItem = null;
+let isForumModalDetail = false;
+
+// Followup
+let isFollowupGenerating = false;
+let followupAbortController = null;
+const lastFollowupMap = {};
+
+// Khóa chống share dồn dập
+const activeShareOperations = new Set();
+
+/* ==============================================================================
+   3. [VẤN ĐỀ 4] TRACK ACTIVE AI REQUESTS BY SESSION
+   ============================================================================== */
+/**
+ * Theo dõi từng request riêng; backend vẫn tuần tự hóa tác vụ bằng semaphore.
+ */
+let isGlobalAILocked = false;
+let globalAILockSessionId = null;
+let globalAILockStartTime = 0;
+let isGlobalAIRequestPending = false;
+let globalAILockSequence = 0;
+let globalAILockToken = null;
+const activeGlobalAILocks = new Map();
+
+function createStreamRenderScheduler(render, intervalMs = 60) {
+    let timerId = null;
+    let frameId = null;
+    let lastRenderedAt = 0;
+
+    return {
+        schedule() {
+            if (timerId !== null || frameId !== null) return;
+
+            const delay = Math.max(0, intervalMs - (performance.now() - lastRenderedAt));
+            timerId = setTimeout(() => {
+                timerId = null;
+                frameId = requestAnimationFrame(() => {
+                    frameId = null;
+                    lastRenderedAt = performance.now();
+                    render();
+                });
+            }, delay);
+        },
+        flush() {
+            if (timerId !== null) clearTimeout(timerId);
+            if (frameId !== null) cancelAnimationFrame(frameId);
+            timerId = null;
+            frameId = null;
+            lastRenderedAt = performance.now();
+            render();
+        },
+        cancel() {
+            if (timerId !== null) clearTimeout(timerId);
+            if (frameId !== null) cancelAnimationFrame(frameId);
+            timerId = null;
+            frameId = null;
+        }
+    };
+}
+
+function isChatNearBottom(container, threshold = 140) {
+    return container.scrollHeight - container.scrollTop - container.clientHeight <= threshold;
+}
+
+function friendlyApiErrorMessage(errorData, status) {
+    const detail = typeof errorData?.detail === "string" ? errorData.detail : "";
+    const message = typeof errorData?.message === "string" ? errorData.message : detail;
+    const combined = `${message} ${JSON.stringify(errorData || {})}`.toUpperCase();
+
+    if (status === 429 || combined.includes("429") || combined.includes("RESOURCE_EXHAUSTED")) {
+        if (message.includes("Một yêu cầu kiểm duyệt khác đang được xử lý")) {
+            return message;
+        }
+        return "⚠️ Dịch vụ đang quá tải hoặc đã chạm giới hạn sử dụng. Vui lòng thử lại sau ít phút.";
+    }
+    if (status >= 500 || /500 INTERNAL|INTERNAL_SERVER_ERROR|INTERNAL ERROR/.test(combined)) {
+        return "⚠️ Dịch vụ AI đang gặp sự cố tạm thời. Yêu cầu chưa hoàn tất; vui lòng thử lại sau ít phút.";
+    }
+    return message || "⚠️ Không thể xử lý yêu cầu lúc này. Vui lòng thử lại.";
+}
+
+function startTaskStatusPolling(reportId, session, requestGeneration) {
+    let stopped = false;
+    let timerId = null;
+    let activeRequest = null;
+    let pollErrorLogged = false;
+
+    const canContinue = () =>
+        !stopped &&
+        session.isGenerating &&
+        session.requestGeneration === requestGeneration &&
+        !session.historySnapshotRendered &&
+        !session.streamBuffer;
+
+    const poll = async () => {
+        if (!canContinue()) return;
+
+        activeRequest = new AbortController();
+        try {
+            const response = await fetch(
+                `${window.location.origin}/api/tasks/${encodeURIComponent(reportId)}/status`,
+                {
+                    headers: { 'ngrok-skip-browser-warning': 'true' },
+                    cache: 'no-store',
+                    signal: activeRequest.signal
+                }
+            );
+            if (response.ok) {
+                pollErrorLogged = false;
+                const task = await response.json();
+                if (canContinue() && (task.status === 'QUEUED' || task.status === 'PROCESSING')) {
+                    session.taskStatus = task.status;
+                    if (!session.streamBuffer && activeSessionId === session.id) {
+                        const activeBubble = document.getElementById(`bot-bubble-${reportId}`);
+                        if (activeBubble) {
+                            activeBubble.innerHTML = renderSessionWaitingState(session);
+                            session.messagesHtml = document.getElementById('messagesContainer')?.innerHTML || session.messagesHtml;
+                        }
+                    }
+                }
+            }
+        } catch (error) {
+            if (error.name !== 'AbortError' && !pollErrorLogged) {
+                console.debug('Không thể cập nhật trạng thái stream lúc này:', error);
+                pollErrorLogged = true;
+            }
+        } finally {
+            activeRequest = null;
+            if (canContinue()) timerId = setTimeout(poll, 1500);
+        }
+    };
+
+    timerId = setTimeout(poll, 700);
+    return () => {
+        stopped = true;
+        if (timerId !== null) clearTimeout(timerId);
+        if (activeRequest) activeRequest.abort();
+    };
+}
+
+/* ==============================================================================
+   4. CANVAS + HIỆU ỨNG + CLOCK
+   ============================================================================== */
+let particleAnimationId = null;
+let particlesArray = [];
+let particleMouse = { x: null, y: null, radius: 140 };
+
+const GATEKEEPER_GROUP_AC_MSG =
+    "⚠️ **THÔNG BÁO TỪ FACTAI SHIELD:** Nội dung bạn nhập vào thiếu ngữ cảnh hoặc " +
+    "không chứa tuyên bố thực tế cần thẩm định. Vui lòng gửi bài đăng nghi vấn, " +
+    "tin tức, tài liệu hoặc hình ảnh/video cụ thể để hệ thống tiến hành kiểm duyệt.";
+
+const GATEKEEPER_GROUP_B_MSG =
+    "ℹ️ **THÔNG BÁO TỪ FACTAI SHIELD:** Nội dung bạn chia sẻ thuộc dạng thông tin " +
+    "cá nhân hoặc trạng thái cảm xúc chủ quan. FactAI Shield chỉ thực hiện thẩm định " +
+    "và kiểm tra độ tin cậy đối với các tuyên bố, tin tức, sự kiện hoặc tài liệu công " +
+    "cộng có thể đối soát thực tế. Nếu bạn có thông tin nghi vấn hoặc tin tức cần xác minh, " +
+    "hãy gửi cho hệ thống nhé!";
+
+const API_KEYS_REQUIRED_MSG =
+    "⚠️ **YÊU CẦU CẤU HÌNH:** Bạn cần nhập đầy đủ Google GenAI API Key và Tavily Search API Key " +
+    "cá nhân trong mục Cài đặt trước khi sử dụng tính năng kiểm duyệt thông tin!";
+
+// [VẤN ĐỀ 4] Thông báo dừng phiên
+const STOPPED_BY_USER_TEXT = "🛑 *(Đã dừng tạo theo yêu cầu người dùng)*";
+
+if (window.marked) {
+    marked.setOptions({ breaks: true, gfm: true });
+}
+
+/* ==============================================================================
+   5. SESSION STORE - QUẢN LÝ ĐA PHIÊN ĐỘC LẬP
+   ============================================================================== */
+const session_store = {};
+let chatSessions = [];
+let activeSessionId = null;
+let reportDetailSyncTimer = null;
+let reportDetailSyncInFlight = false;
+let reportDetailSyncGeneration = 0;
+let reportDetailSyncController = null;
+let reportDetailSyncSnapshot = null;
+let ownedReportDetailId = null;
+const reportDetailOwnerships = new Map();
+const reportDetailTabId = `tab_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+const reportDetailFocusRequests = new Map();
+const reportSyncChannel = typeof BroadcastChannel !== "undefined"
+    ? new BroadcastChannel("factai-report-sync")
+    : null;
+if (reportSyncChannel) {
+    reportSyncChannel.addEventListener("message", event => {
+        if (event.data?.type === "focus-ack" &&
+            event.data.requesterTabId === reportDetailTabId) {
+            reportDetailFocusRequests.get(event.data.requestId)?.(true);
+            return;
+        }
+        if (event.data?.type === "focus-request" &&
+            reportDetailOwnerships.has(event.data.reportId)) {
+            window.focus();
+            reportSyncChannel.postMessage({
+                type: "focus-ack",
+                reportId: event.data.reportId,
+                requestId: event.data.requestId,
+                requesterTabId: event.data.requesterTabId
+            });
+            return;
+        }
+        const reportId = event.data?.reportId;
+        if (event.data?.type !== "focus-request" &&
+            typeof reportId === "string" &&
+            currentlyModalReportItem?.id === reportId) {
+            syncOpenReportDetail();
+        }
+    });
+}
+
+function getOrCreateSession(sessionId, title = null) {
+    if (!session_store[sessionId]) {
+        session_store[sessionId] = {
+            id: sessionId,
+            title: title || `Phiên kiểm duyệt #${chatSessions.length + 1}`,
+            reportId: null,
+            status: "IDLE",
+            taskStatus: "",
+            waitingLabel: "Đang đối soát và suy luận dữ liệu...",
+            abortController: null,
+            reader: null,
+            streamBuffer: "",
+            fullMarkdownText: "",
+            historySnapshotRendered: false,
+            requestGeneration: 0,
+            lockToken: null,
+            sources: [],
+            messagesHtml: "",
+            isGenerating: false,
+            payload: null
+        };
+    }
+    return session_store[sessionId];
+}
+
+/* ==============================================================================
+   6. UTILITY FUNCTIONS
+   ============================================================================== */
+function escapeHtml(unsafe) {
+    if (!unsafe) return "";
+    return String(unsafe)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
+}
+
+function removeVietnameseTones(str) {
+    if (!str) return "";
+    str = String(str).toLowerCase();
+    str = str.replace(/[đĐ]/g, "d");
+    str = str.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    return str.trim();
+}
+
+function debounce(func, wait = 300) {
+    let timeout;
+    return function(...args) {
+        clearTimeout(timeout);
+        timeout = setTimeout(() => func.apply(this, args), wait);
+    };
+}
+
+function cleanCanonicalUrl(url) {
+    if (!url) return "";
+    let u = String(url).trim().toLowerCase();
+    u = u.replace(/^https?:\/\//i, '').replace(/^www\./i, '');
+    return u.split('?')[0].replace(/\/+$/, '');
+}
+
+function deduplicateUrlsInText(text) {
+    if (!text) return "";
+    const tokens = String(text).split(/\s+/);
+    const seen = new Set();
+    const result = [];
+    for (let tok of tokens) {
+        if (/^https?:\/\//i.test(tok)) {
+            const canon = cleanCanonicalUrl(tok);
+            if (seen.has(canon)) continue;
+            seen.add(canon);
+        }
+        result.push(tok);
+    }
+    return result.join(' ').trim();
+}
+
+function getDomainFromUrl(url) {
+    if (!url) return "Nguồn ngoài";
+    try {
+        const u = new URL(url.trim());
+        return u.hostname.replace(/^www\./i, '');
+    } catch (e) {
+        const match = url.match(/^(?:https?:\/\/)?(?:www\.)?([^\/:\s]+)/i);
+        return match ? match[1] : "Nguồn đối chiếu";
+    }
+}
+
+function classifySourceDomainClient(url) {
+    if (!url) return "GENERAL_WEB";
+    try {
+        const domain = new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+        if (domain.endsWith(".gov.vn") || domain.endsWith(".chinhphu.vn") || domain === "chinhphu.vn" || domain.endsWith(".gov")) {
+            return "OFFICIAL_GOV";
+        }
+        const officialMedia = [
+            "vnexpress.net", "tuoitre.vn", "thanhnien.vn", "vtv.vn", "laodong.vn",
+            "vietnamnet.vn", "nhandan.vn", "dantri.com.vn", "qdnd.vn", "baophapluat.vn",
+            "vov.vn", "bnews.vn", "sggp.org.vn", "vietnamplus.vn", "baochinhphu.vn",
+            "plo.vn", "tienphong.vn", "congan.com.vn", "cand.com.vn", "reuters.com", "apnews.com", "bbc.com"
+        ];
+        if (officialMedia.some(kw => domain.includes(kw))) return "OFFICIAL_MEDIA";
+        const social = ["facebook.com", "fb.com", "tiktok.com", "youtube.com", "threads.net", "x.com", "reddit.com", "zalo.me"];
+        if (social.some(kw => domain.includes(kw))) return "SOCIAL_MEDIA";
+        return "GENERAL_WEB";
+    } catch (e) {
+        return "GENERAL_WEB";
+    }
+}
+
+function extractClientVerdictAndScore(item) {
+    if (item && item.verdict_meta && item.verdict_meta.verdict) {
+        const v = item.verdict_meta.verdict;
+        let badgeClass = "verdict-community";
+        let badgeIcon = item.verdict_meta.badge || "⚪";
+
+        if (v === "ĐÚNG") { badgeClass = "verdict-dong"; badgeIcon = "🟢"; }
+        else if (v === "SAI") { badgeClass = "verdict-sai"; badgeIcon = "🔴"; }
+        else if (v === "CÓ CĂN CỨ") { badgeClass = "verdict-cocancu"; badgeIcon = "🔵"; }
+        else if (v === "CHƯA THỂ XÁC ĐỊNH") { badgeClass = "verdict-chuaxacdinh"; badgeIcon = "🟡"; }
+        else if (v === "BÀI ĐĂNG CỘNG ĐỒNG") { badgeClass = "verdict-community"; badgeIcon = "💬"; }
+
+        const score = item.verdict_meta.score;
+        const hasScore = score !== null && score !== undefined;
+
+        return {
+            verdict: v,
+            badge: badgeIcon,
+            cssClass: badgeClass,
+            score: score,
+            display_score: item.verdict_meta.display_score || (hasScore ? `${score}/10` : (v === "BÀI ĐĂNG CỘNG ĐỒNG" ? "Thảo luận" : "Chưa chấm điểm"))
+        };
+    }
+
+    const text = (item && (item.full_report || item.ai_analysis || item.report_summary || "")) || "";
+    const conclusionMatch = text.match(/^\s*>?\s*(?:[-*]\s*)?\*{0,2}Kết luận chung\s*:?\s*\*{0,2}\s*:?\s*(.*?)\s*$/im);
+    const conclusionText = conclusionMatch?.[1] || "";
+    const conclusionLabels = conclusionText.match(/🟢\s*\[?ĐÚNG\]?|🔴\s*\[?SAI\]?|🔵\s*\[?CÓ CĂN CỨ\]?|🟡\s*\[?(?:CHƯA THỂ XÁC ĐỊNH|CHƯA XÁC ĐỊNH)\]?/gi) || [];
+    const verdictText = conclusionText && !(conclusionText.includes("/") && conclusionLabels.length > 1)
+        ? conclusionText
+        : text;
+    let verdict = "CHƯA THỂ XÁC ĐỊNH";
+    let badge = "🟡";
+    let cssClass = "verdict-chuaxacdinh";
+
+    if (/🟢\s*\[?ĐÚNG\]?/i.test(verdictText) && !/CÓ CĂN CỨ/i.test(verdictText)) {
+        verdict = "ĐÚNG"; badge = "🟢"; cssClass = "verdict-dong";
+    } else if (/🔴\s*\[?SAI\]?/i.test(verdictText)) {
+        verdict = "SAI"; badge = "🔴"; cssClass = "verdict-sai";
+    } else if (/🔵\s*\[?CÓ CĂN CỨ\]?/i.test(verdictText)) {
+        verdict = "CÓ CĂN CỨ"; badge = "🔵"; cssClass = "verdict-cocancu";
+    } else if (/🟡\s*\[?(?:CHƯA THỂ XÁC ĐỊNH|CHƯA XÁC ĐỊNH)\]?/i.test(verdictText)) {
+        verdict = "CHƯA THỂ XÁC ĐỊNH"; badge = "🟡"; cssClass = "verdict-chuaxacdinh";
+    } else if (item && item.group === "COMMUNITY_POST") {
+        verdict = "BÀI ĐĂNG CỘNG ĐỒNG"; badge = "💬"; cssClass = "verdict-community";
+    }
+
+    let scoreVal = null;
+    const scoreMatch = text.match(/(?:⭐\s*\*\*|Thang điểm độ tin cậy:\s*(?:⭐\s*\*\*)?|⭐\s*)(\d{1,2}(?:\.\d+)?)\s*\/\s*10/i);
+    if (scoreMatch) {
+        const num = parseFloat(scoreMatch[1]);
+        scoreVal = Number.isInteger(num) ? parseInt(num) : num.toFixed(1);
+    }
+
+    return {
+        verdict: verdict,
+        badge: badge,
+        cssClass: cssClass,
+        score: scoreVal,
+        display_score: scoreVal !== null ? `${scoreVal}/10` : (verdict === "BÀI ĐĂNG CỘNG ĐỒNG" ? "Thảo luận" : "Chưa chấm điểm")
+    };
+}
+
+async function handleAsyncButton(buttonEl, loadingText, asyncCallback) {
+    if (!buttonEl || buttonEl.disabled) return;
+    const originalHTML = buttonEl.innerHTML;
+    buttonEl.disabled = true;
+    buttonEl.classList.add('btn-disabled');
+    if (loadingText) {
+        buttonEl.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> <span>${loadingText}</span>`;
+    }
+    try {
+        await asyncCallback();
+    } catch (error) {
+        console.error("[ASYNC BUTTON ERROR]", error);
+    } finally {
+        buttonEl.disabled = false;
+        buttonEl.classList.remove('btn-disabled');
+        buttonEl.innerHTML = originalHTML;
+    }
+}
+
+async function compressImageBase64(base64Data, maxWidth = 1280, maxHeight = 1280, quality = 0.82) {
+    return new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+            let width = img.width;
+            let height = img.height;
+            if (width > maxWidth || height > maxHeight) {
+                if (width > height) {
+                    height = Math.round((height * maxWidth) / width);
+                    width = maxWidth;
+                } else {
+                    width = Math.round((width * maxHeight) / height);
+                    height = maxHeight;
+                }
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, width, height);
+            resolve(canvas.toDataURL('image/jpeg', quality));
+        };
+        img.onerror = () => resolve(base64Data);
+        img.src = base64Data;
+    });
+}
+
+function showToast(message, icon = 'fa-solid fa-check-circle') {
+    const container = document.getElementById('toastContainer');
+    if (!container) return;
+    const toast = document.createElement('div');
+    toast.className = 'toast';
+    toast.innerHTML = `<i class="${icon} motion-icon" style="color:var(--accent-cyan); font-size:1.05rem;"></i> <span>${escapeHtml(message)}</span>`;
+    container.appendChild(toast);
+    setTimeout(() => {
+        toast.style.opacity = '0';
+        toast.style.transform = 'translateY(8px)';
+        toast.style.transition = 'all 0.25s ease';
+        setTimeout(() => toast.remove(), 260);
+    }, 3000);
+}
+
+/* ==============================================================================
+   7. PARTICLE CANVAS BACKGROUND
+   ============================================================================== */
+function initInteractiveParticleCanvas() {
+    const canvas = document.getElementById('bgParticleCanvas');
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const isCoarsePointer = window.matchMedia('(pointer: coarse)').matches;
+    const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const frameInterval = isCoarsePointer ? 1000 / 30 : 0;
+    let lastFrameAt = 0;
+
+    let width = canvas.width = window.innerWidth;
+    let height = canvas.height = window.innerHeight;
+
+    window.addEventListener('resize', () => {
+        width = canvas.width = window.innerWidth;
+        height = canvas.height = window.innerHeight;
+        initParticles();
+        if (prefersReducedMotion) animateParticles();
+    });
+
+    window.addEventListener('mousemove', (e) => {
+        particleMouse.x = e.x;
+        particleMouse.y = e.y;
+    });
+
+    window.addEventListener('mouseout', () => {
+        particleMouse.x = null;
+        particleMouse.y = null;
+    });
+
+    class Particle {
+        constructor() {
+            this.x = Math.random() * width;
+            this.y = Math.random() * height;
+            this.size = Math.random() * 2 + 0.8;
+            this.speedX = (Math.random() - 0.5) * 0.6;
+            this.speedY = (Math.random() - 0.5) * 0.6;
+            this.color = Math.random() > 0.5 ? 'rgba(6, 182, 212, ' : 'rgba(99, 102, 241, ';
+            this.alpha = Math.random() * 0.45 + 0.25;
+        }
+
+        update() {
+            this.x += this.speedX;
+            this.y += this.speedY;
+
+            if (this.x < 0 || this.x > width) this.speedX *= -1;
+            if (this.y < 0 || this.y > height) this.speedY *= -1;
+
+            if (particleMouse.x !== null && particleMouse.y !== null) {
+                const dx = particleMouse.x - this.x;
+                const dy = particleMouse.y - this.y;
+                const distanceSquared = dx * dx + dy * dy;
+                const radiusSquared = particleMouse.radius * particleMouse.radius;
+                if (distanceSquared > 0 && distanceSquared < radiusSquared) {
+                    const distance = Math.sqrt(distanceSquared);
+                    const force = (particleMouse.radius - distance) / particleMouse.radius;
+                    const directionX = (dx / distance) * force * 2.8;
+                    const directionY = (dy / distance) * force * 2.8;
+                    this.x -= directionX;
+                    this.y -= directionY;
+                }
+            }
+        }
+
+        draw() {
+            ctx.beginPath();
+            ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+            ctx.fillStyle = this.color + this.alpha + ')';
+            ctx.shadowBlur = isCoarsePointer ? 3 : 8;
+            ctx.shadowColor = this.color + '0.6)';
+            ctx.fill();
+        }
+    }
+
+    function initParticles() {
+        particlesArray = [];
+        const particleLimit = isCoarsePointer ? 18 : 35;
+        const numberOfParticles = Math.min(Math.floor((width * height) / 13000), particleLimit);
+        for (let i = 0; i < numberOfParticles; i++) {
+            particlesArray.push(new Particle());
+        }
+    }
+
+    function connectParticles() {
+        const maxDistance = 115;
+        const maxDistanceSquared = maxDistance * maxDistance;
+        for (let a = 0; a < particlesArray.length; a++) {
+            for (let b = a + 1; b < particlesArray.length; b++) {
+                const dx = particlesArray[a].x - particlesArray[b].x;
+                const dy = particlesArray[a].y - particlesArray[b].y;
+                const distanceSquared = dx * dx + dy * dy;
+
+                if (distanceSquared < maxDistanceSquared) {
+                    const distance = Math.sqrt(distanceSquared);
+                    const opacity = (1 - distance / maxDistance) * 0.2;
+                    ctx.beginPath();
+                    ctx.strokeStyle = `rgba(6, 182, 212, ${opacity})`;
+                    ctx.lineWidth = 0.8;
+                    ctx.moveTo(particlesArray[a].x, particlesArray[a].y);
+                    ctx.lineTo(particlesArray[b].x, particlesArray[b].y);
+                    ctx.stroke();
+                }
+            }
+        }
+    }
+
+    function animateParticles(timestamp = 0) {
+        if (document.hidden) {
+            particleAnimationId = null;
+            return;
+        }
+        if (frameInterval && timestamp - lastFrameAt < frameInterval) {
+            particleAnimationId = requestAnimationFrame(animateParticles);
+            return;
+        }
+        lastFrameAt = timestamp;
+
+        ctx.clearRect(0, 0, width, height);
+        for (let i = 0; i < particlesArray.length; i++) {
+            if (!prefersReducedMotion) particlesArray[i].update();
+            particlesArray[i].draw();
+        }
+        if (!prefersReducedMotion) {
+            connectParticles();
+            particleAnimationId = requestAnimationFrame(animateParticles);
+        } else {
+            particleAnimationId = null;
+        }
+    }
+
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden && particleAnimationId !== null) {
+            cancelAnimationFrame(particleAnimationId);
+            particleAnimationId = null;
+        } else if (!document.hidden && particleAnimationId === null && !prefersReducedMotion) {
+            particleAnimationId = requestAnimationFrame(animateParticles);
+        }
+    });
+
+    initParticles();
+    animateParticles();
+}
+
+/* ==============================================================================
+   8. TYPEWRITER PLACEHOLDER
+   ============================================================================== */
+class TypewriterPlaceholder {
+    constructor(element, sentences, waitTime = 2200) {
+        this.element = element;
+        this.sentences = sentences;
+        this.waitTime = waitTime;
+        this.sentenceIdx = 0;
+        this.charIdx = 0;
+        this.isDeleting = false;
+        this.timer = null;
+        this.isPaused = false;
+        this.init();
+    }
+
+    init() {
+        if (!this.element) return;
+        this.element.addEventListener('focus', () => { this.isPaused = true; });
+        this.element.addEventListener('blur', () => {
+            if (!this.element.value.trim()) {
+                this.isPaused = false;
+                this.type();
+            }
+        });
+        this.type();
+    }
+
+    type() {
+        if (this.isPaused || (this.element && this.element.value.trim().length > 0)) {
+            return;
+        }
+
+        const currentSentence = this.sentences[this.sentenceIdx];
+        let typeSpeed = 38;
+
+        if (this.isDeleting) {
+            this.charIdx--;
+            typeSpeed = 16;
+        } else {
+            this.charIdx++;
+        }
+
+        if (this.element) {
+            this.element.placeholder = currentSentence.substring(0, this.charIdx);
+        }
+
+        if (!this.isDeleting && this.charIdx === currentSentence.length) {
+            typeSpeed = this.waitTime;
+            this.isDeleting = true;
+        } else if (this.isDeleting && this.charIdx === 0) {
+            this.isDeleting = false;
+            this.sentenceIdx = (this.sentenceIdx + 1) % this.sentences.length;
+            typeSpeed = 360;
+        }
+
+        this.timer = setTimeout(() => this.type(), typeSpeed);
+    }
+}
+
+function initAllTypewriterPlaceholders() {
+    const defaultPrompts = [
+        "Nhập câu hỏi, dán link bài báo hoặc tệp tin để kiểm duyệt với Tavily Search...",
+        "Dán ảnh chụp màn hình văn bản hoặc tài liệu để tự động trích xuất OCR...",
+        "Tải tệp video để phân tách keyframes + bản gỡ băng lời thoại có timestamp...",
+        "Tải tệp âm thanh cuộc gọi để giám định giọng nói AI (Acoustic Forensics)...",
+        "Đối soát các số liệu thống kê qua nguồn báo chí chính thống..."
+    ];
+
+    const heroPrompts = [
+        "Nhập câu tuyên bố, dán link bài báo hoặc liên kết MXH cần kiểm chứng...",
+        "Ví dụ: Nvidia lên kế hoạch sản xuất rtx spark...",
+        "Ví dụ: Intel không thể sản xuất dGPU cho gaming...",
+        "Dán đường link Facebook, YouTube, TikTok hoặc báo điện tử nghi vấn...",
+        "Tải lên tệp video để phân tích cross-modal keyframes + audio..."
+    ];
+
+    const searchPrompts = [
+        "Tìm kiếm bài viết trên Diễn đàn (quét cả câu hỏi, link cào và tệp)...",
+        "Lọc theo từ khóa sự kiện, tên tác giả hoặc nhãn kết luận..."
+    ];
+
+    const historySearchPrompts = [
+        "Tìm kiếm trong nhật ký kiểm chứng cá nhân...",
+        "Quét toàn bộ câu hỏi, tệp đính kèm và nguồn tin đối chiếu..."
+    ];
+
+    const heroEl = document.getElementById('heroQuickInput');
+    if (heroEl) new TypewriterPlaceholder(heroEl, heroPrompts);
+
+    const userInEl = document.getElementById('userInput');
+    if (userInEl) new TypewriterPlaceholder(userInEl, defaultPrompts);
+
+    const forumSearchEl = document.getElementById('forumSearchInput');
+    if (forumSearchEl) new TypewriterPlaceholder(forumSearchEl, searchPrompts);
+
+    const histSearchEl = document.getElementById('historySearchInput');
+    if (histSearchEl) new TypewriterPlaceholder(histSearchEl, historySearchPrompts);
+}
+
+/* ==============================================================================
+   9. BENTO CARD TOGGLE + PIPELINE SCROLL
+   ============================================================================== */
+function toggleBentoCard(cardId) {
+    const card = document.getElementById(cardId);
+    if (!card) return;
+    card.classList.toggle('expanded');
+}
+
+function scrollToPipelineSection() {
+    const sec = document.getElementById('aboutPipelineSection');
+    if (sec) sec.scrollIntoView({ behavior: 'smooth' });
+}
+
+/* ==============================================================================
+   10. ABOUT.MD DYNAMIC PARSER
+   ============================================================================== */
+async function syncAndParseAboutMarkdown() {
+    try {
+        const res = await fetch(`${window.location.origin}/about.md`, {
+            headers: { 'ngrok-skip-browser-warning': 'true', 'Cache-Control': 'no-cache' }
+        });
+        if (!res.ok) return;
+        const markdownText = await res.text();
+
+        for (let featureNumber = 1; featureNumber <= 3; featureNumber += 1) {
+            const title = markdownText.match(new RegExp(
+                `^###\\s*BENTO_FEATURE_${featureNumber}_TITLE:\\s*(.+)$`, 'im'
+            ));
+            const summary = markdownText.match(new RegExp(
+                `^###\\s*BENTO_FEATURE_${featureNumber}_SUMMARY:\\s*(.+)$`, 'im'
+            ));
+            const details = markdownText.match(new RegExp(
+                `^###\\s*BENTO_FEATURE_${featureNumber}_DETAILS:\\s*(.+)$`, 'im'
+            ));
+
+            if (title) {
+                const titleElement = document.getElementById(`bentoTitle${featureNumber}`);
+                if (titleElement) titleElement.textContent = title[1].trim();
+            }
+            if (summary) {
+                const summaryElement = document.querySelector(
+                    `#bentoCard${featureNumber} .bento-card-desc-short`
+                );
+                if (summaryElement) summaryElement.textContent = summary[1].trim();
+            }
+            if (details) {
+                const detailsElement = document.getElementById(`bentoDesc${featureNumber}`);
+                if (detailsElement) detailsElement.textContent = details[1].trim();
+            }
+        }
+    } catch (err) {
+        console.warn("[ABOUT PARSER] Không thể nạp about.md động, duy trì cấu trúc mặc định.", err);
+    }
+}
+
+/* ==============================================================================
+   11. TEAM MODAL LOADER
+   ============================================================================== */
+async function loadTeamProfilesIntoModal(containerId = 'teamModalGrid') {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    const compact = containerId === 'heroTeamProfiles';
+
+    container.innerHTML = `
+        <div style="grid-column: 1 / -1; text-align: center; padding: 30px; color: var(--text-secondary);">
+            <i class="fa-solid fa-spinner fa-spin" style="font-size: 1.6rem; color: var(--accent-cyan); margin-bottom: 8px;"></i>
+            <div>Đang tải thông tin hồ sơ đội ngũ...</div>
+        </div>
+    `;
+
+    try {
+        const res = await fetch(`${window.location.origin}/team.json`, {
+            headers: { 'ngrok-skip-browser-warning': 'true', 'Cache-Control': 'no-cache' }
+        });
+        if (!res.ok) throw new Error(`Không thể tải hồ sơ đội ngũ (HTTP ${res.status}).`);
+        const data = await res.json();
+        const profiles = data.profiles;
+        if (!Array.isArray(profiles) || profiles.length === 0) {
+            throw new Error('Dữ liệu hồ sơ đội ngũ không có danh sách thành viên hợp lệ.');
+        }
+
+        container.innerHTML = compact ? `
+            <article class="hero-team-member">
+                <span class="hero-team-role">HỒ SƠ ẨN DANH</span>
+                <strong>Thông tin cá nhân được ẩn</strong>
+                <span>Chỉ xem trong thẻ thông tin</span>
+            </article>
+        ` : profiles.map(p => `
+            <div class="team-profile-card">
+                <div class="team-profile-avatar" style="background: ${escapeHtml(p.avatar_gradient || 'var(--neon-gradient)')};">
+                    ${escapeHtml(p.avatar_initial || 'U')}
+                </div>
+                <div class="team-profile-info">
+                    <span class="team-profile-role">${escapeHtml(p.role || '')}</span>
+                    <div class="team-profile-name">${escapeHtml(p.name || '')}</div>
+                    <div class="team-profile-dept">${escapeHtml(p.organization || '')}${p.department ? ' - ' + escapeHtml(p.department) : ''}</div>
+                    <div class="team-profile-expertise">${escapeHtml(p.expertise || '')}</div>
+                    <span class="team-profile-badge ${escapeHtml(p.badge_class || 'badge-developer')}">
+                        <i class="fa-solid fa-id-badge"></i> ${escapeHtml(p.badge || '')}
+                    </span>
+                </div>
+            </div>
+        `).join('');
+    } catch (err) {
+        console.warn("[TEAM MODAL] Lỗi tải hồ sơ đội ngũ:", err);
+        container.innerHTML = `
+            <div style="grid-column: 1 / -1; text-align: center; padding: 30px; color: var(--text-secondary);">
+                <i class="fa-solid fa-triangle-exclamation" style="font-size: 1.6rem; color: #f59e0b; margin-bottom: 8px;"></i>
+                <div>Không thể tải thông tin hồ sơ đội ngũ. Vui lòng thử lại sau.</div>
+            </div>
+        `;
+    }
+}
+
+function openTeamModal() {
+    document.getElementById('teamModal').style.display = 'flex';
+    loadTeamProfilesIntoModal();
+}
+
+function closeTeamModal() {
+    document.getElementById('teamModal').style.display = 'none';
+}
+
+/* ==============================================================================
+   12. AUTHENTICATION & RBAC
+   ============================================================================== */
+async function checkAuthStatus(notifyBan = false) {
+    if (authStatusCheckInFlight) return;
+    authStatusCheckInFlight = true;
+    const requestRevision = authStatusRevision;
+    let shouldRender = false;
+    try {
+        const res = await fetch(`${window.location.origin}/api/auth/me`, {
+            headers: { 'ngrok-skip-browser-warning': 'true' },
+            cache: 'no-store'
+        });
+        if (requestRevision !== authStatusRevision) return;
+        if (res.ok) {
+            const data = await res.json();
+            const previousUserId = currentUser?.id || null;
+            currentUser = (data.authenticated && data.user) ? data.user : null;
+            if (previousUserId !== (currentUser?.id || null)) cachedHistoryData = [];
+            if (currentUser && currentUser.is_admin) {
+                isAdminMode = true;
+                document.getElementById('nav-admin').style.display = 'flex';
+                document.getElementById('adminHeaderBadge').style.display = 'inline-flex';
+            } else {
+                isAdminMode = false;
+                document.getElementById('nav-admin').style.display = 'none';
+                document.getElementById('adminHeaderBadge').style.display = 'none';
+            }
+            shouldRender = true;
+        } else if (res.status === 403) {
+            const errorData = await res.json().catch(() => ({}));
+            currentUser = null;
+            isAdminMode = false;
+            cachedHistoryData = [];
+            document.getElementById('nav-admin').style.display = 'none';
+            document.getElementById('adminHeaderBadge').style.display = 'none';
+            document.getElementById('adminModal').style.display = 'none';
+            closeHistoryModal();
+            renderHistoryList([]);
+            try {
+                await fetch(`${window.location.origin}/api/auth/logout`, {
+                    method: 'POST',
+                    headers: { 'ngrok-skip-browser-warning': 'true' },
+                    cache: 'no-store'
+                });
+            } catch (logoutError) {
+                console.warn('[AUTH] Could not revoke the banned session:', logoutError);
+            }
+            if (notifyBan) {
+                showToast(errorData.detail || "Tài khoản của bạn đã bị khóa.", "fa-solid fa-user-slash");
+            }
+            shouldRender = true;
+        } else if (res.status === 401) {
+            currentUser = null;
+            isAdminMode = false;
+            cachedHistoryData = [];
+            document.getElementById('nav-admin').style.display = 'none';
+            document.getElementById('adminHeaderBadge').style.display = 'none';
+            shouldRender = true;
+        } else {
+            console.warn(`[AUTH] Session refresh returned HTTP ${res.status}.`);
+        }
+    } catch (error) {
+        console.warn('[AUTH] Could not refresh the server session state:', error);
+    } finally {
+        authStatusCheckInFlight = false;
+    }
+    if (!shouldRender) return;
+    renderSidebarUserProfile();
+    applyStrictGuestRBAC();
+    const authActions = document.getElementById('topbarAuthActions');
+    if (authActions) authActions.style.display = currentUser ? 'none' : 'flex';
+    const inboxButton = document.getElementById('topbarInboxButton');
+    if (inboxButton) inboxButton.style.display = currentUser ? 'inline-flex' : 'none';
+    if (currentUser) refreshNotificationBadge();
+}
+
+setInterval(() => {
+    if (currentUser && !document.hidden) checkAuthStatus(true);
+}, 3000);
+
+function refreshVisibleData() {
+    if (document.hidden) return;
+    checkAuthStatus(true);
+    if (document.getElementById('forumModal')?.style.display === 'flex') fetchForumData(true);
+    if (document.getElementById('historyModal')?.style.display === 'flex') fetchHistoryData(true);
+}
+
+window.addEventListener('focus', refreshVisibleData);
+window.addEventListener('online', refreshVisibleData);
+window.addEventListener('pageshow', refreshVisibleData);
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refreshVisibleData();
+});
+
+async function refreshNotificationBadge() {
+    if (!currentUser) return;
+    try {
+        const response = await fetch(`${window.location.origin}/api/notifications`, {
+            headers: { 'ngrok-skip-browser-warning': 'true', 'Cache-Control': 'no-cache' }
+        });
+        const data = await readInboxResponse(response);
+        const badge = document.getElementById('topbarInboxBadge');
+        if (badge) {
+            const count = Number(data.unread_count) || 0;
+            badge.textContent = count > 99 ? '99+' : String(count);
+            badge.style.display = count ? 'inline-flex' : 'none';
+        }
+    } catch (error) {
+        console.warn('[INBOX] Could not refresh notification count:', error);
+    }
+}
+
+async function readInboxResponse(response) {
+    const body = await response.text();
+    let data;
+    try {
+        data = JSON.parse(body);
+    } catch {
+        const message = body.trimStart().startsWith('<')
+            ? 'Máy chủ trả về trang HTML thay vì dữ liệu hộp thư. Hãy kiểm tra API /api/notifications và khởi động lại backend FactAI Shield.'
+            : 'Máy chủ trả về dữ liệu hộp thư không hợp lệ.';
+        throw new Error(`${message} (HTTP ${response.status}).`);
+    }
+    if (!response.ok) throw new Error(data.detail || 'Không thể tải hộp thư.');
+    return data;
+}
+
+async function openInbox() {
+    if (!currentUser) {
+        openAuthModal();
+        return;
+    }
+    const modal = document.getElementById('inboxModal');
+    const list = document.getElementById('inboxNotificationList');
+    if (!modal || !list) return;
+    modal.style.display = 'flex';
+    await loadInboxNotifications();
+}
+
+async function loadInboxNotifications() {
+    const list = document.getElementById('inboxNotificationList');
+    if (!list) return;
+
+    const startDate = document.getElementById('inboxStartDate')?.value || '';
+    const endDate = document.getElementById('inboxEndDate')?.value || '';
+    if (startDate && endDate && startDate > endDate) {
+        list.innerHTML = '<div class="inbox-empty">Ngày bắt đầu phải trước hoặc bằng ngày kết thúc.</div>';
+        return;
+    }
+
+    const requestId = ++inboxLoadSequence;
+    list.innerHTML = '<div class="inbox-empty"><i class="fa-solid fa-spinner fa-spin"></i> Đang tải hộp thư...</div>';
+    const params = new URLSearchParams({
+        keyword: document.getElementById('inboxKeyword')?.value.trim() || '',
+        start_date: startDate,
+        end_date: endDate
+    });
+    try {
+        const response = await fetch(`${window.location.origin}/api/notifications?${params}`, {
+            headers: { 'ngrok-skip-browser-warning': 'true', 'Cache-Control': 'no-cache' }
+        });
+        const data = await readInboxResponse(response);
+        if (requestId !== inboxLoadSequence) return;
+        list.innerHTML = (data.items || []).map(item => `
+            <div class="inbox-item-row">
+                <button type="button" class="inbox-item ${item.is_read ? '' : 'unread'}"
+                        onclick="openNotificationItem('${escapeHtml(item.id)}','${escapeHtml(item.post_id || '')}','${escapeHtml(item.type)}', this)">
+                    <span class="inbox-item-icon"><i class="fa-solid ${item.type === 'ban' ? 'fa-user-slash' : item.type === 'moderation_removal' ? 'fa-trash-can' : item.type === 'report' ? 'fa-flag' : item.type === 'vote' ? 'fa-thumbs-up' : 'fa-comment'}"></i></span>
+                    <span class="inbox-item-content"><strong>${escapeHtml(item.actor_name || 'FactAI Shield')}</strong><span>${escapeHtml(item.message)}</span><small>${escapeHtml(item.created_at || '')}</small></span>
+                </button>
+                ${item.type === 'report' ? '' : `
+                    <button type="button" class="inbox-delete-btn" data-delete-notification="${escapeHtml(item.id)}"
+                            aria-label="Xóa thông báo của ${escapeHtml(item.actor_name || 'FactAI Shield')}" title="Xóa thông báo">
+                        <i class="fa-solid fa-trash-can" aria-hidden="true"></i>
+                    </button>
+                `}
+            </div>
+        `).join('') || '<div class="inbox-empty">Hộp thư của bạn đang trống.</div>';
+        await refreshNotificationBadge();
+    } catch (error) {
+        if (requestId === inboxLoadSequence) {
+            list.innerHTML = `<div class="inbox-empty">${escapeHtml(error.message || 'Không thể tải hộp thư.')}</div>`;
+        }
+    }
+}
+
+function searchInboxNotifications() {
+    window.clearTimeout(inboxSearchTimer);
+    inboxSearchTimer = window.setTimeout(loadInboxNotifications, 250);
+}
+
+async function deleteNotificationItem(notificationId, button) {
+    if (!notificationId || button?.disabled) return;
+    if (!window.confirm('Xóa thông báo này khỏi hộp thư?')) return;
+    if (button) {
+        button.disabled = true;
+        button.setAttribute('aria-busy', 'true');
+        button.innerHTML = '<i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>';
+    }
+    try {
+        const response = await fetch(`${window.location.origin}/api/notifications/${encodeURIComponent(notificationId)}`, {
+            method: 'DELETE',
+            headers: { 'ngrok-skip-browser-warning': 'true' }
+        });
+        const data = await readInboxResponse(response);
+        showToast('Đã xóa thông báo.', 'fa-solid fa-trash-can');
+        await loadInboxNotifications();
+        await refreshNotificationBadge();
+    } catch (error) {
+        showToast(error.message || 'Không thể xóa thông báo.', 'fa-solid fa-triangle-exclamation');
+    } finally {
+        if (button?.isConnected) {
+            button.disabled = false;
+            button.removeAttribute('aria-busy');
+            button.innerHTML = '<i class="fa-solid fa-trash-can" aria-hidden="true"></i>';
+        }
+    }
+}
+
+async function deleteAllNotifications(button) {
+    if (button?.disabled) return;
+    if (!window.confirm('Xóa toàn bộ thông báo khỏi hộp thư? Thao tác này không thể hoàn tác.')) return;
+    const originalButtonContent = button?.innerHTML;
+    if (button) {
+        button.disabled = true;
+        button.setAttribute('aria-busy', 'true');
+        button.innerHTML = '<i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> Đang xóa...';
+    }
+    try {
+        const response = await fetch(`${window.location.origin}/api/notifications`, {
+            method: 'DELETE',
+            headers: { 'ngrok-skip-browser-warning': 'true' }
+        });
+        const data = await readInboxResponse(response);
+        showToast(`Đã xóa ${Number(data.deleted_count) || 0} thông báo.`, 'fa-solid fa-trash-can');
+        await loadInboxNotifications();
+        await refreshNotificationBadge();
+    } catch (error) {
+        showToast(error.message || 'Không thể xóa toàn bộ thông báo.', 'fa-solid fa-triangle-exclamation');
+    } finally {
+        if (button) {
+            button.disabled = false;
+            button.removeAttribute('aria-busy');
+            button.innerHTML = originalButtonContent;
+        }
+    }
+}
+
+document.addEventListener('click', event => {
+    if (!(event.target instanceof Element)) return;
+    const button = event.target.closest('.inbox-delete-btn');
+    if (!button) return;
+    event.preventDefault();
+    event.stopPropagation();
+    deleteNotificationItem(button.dataset.deleteNotification, button);
+});
+
+async function openNotificationItem(notificationId, postId, type, button) {
+    if (button?.disabled) return;
+    const notificationIcon = button?.querySelector('.inbox-item-icon i');
+    const originalIconClass = notificationIcon?.className;
+    if (button) {
+        button.disabled = true;
+        button.setAttribute('aria-busy', 'true');
+    }
+    if (notificationIcon) notificationIcon.className = 'fa-solid fa-spinner fa-spin';
+    try {
+        if (type !== 'report' && notificationId) {
+            try {
+                const response = await fetch(`${window.location.origin}/api/notifications/${encodeURIComponent(notificationId)}/read`, {
+                    method: 'POST',
+                    headers: { 'ngrok-skip-browser-warning': 'true' }
+                });
+                if (!response.ok) throw new Error('Không thể cập nhật trạng thái đã đọc.');
+            } catch (error) {
+                console.error('[INBOX] Could not mark notification read:', error);
+                showToast(error.message || 'Không thể cập nhật trạng thái thông báo.', 'fa-solid fa-triangle-exclamation');
+                return;
+            }
+        }
+        document.getElementById('inboxModal').style.display = 'none';
+        if (type === 'report' && isAdminMode) {
+            openAdminDashboard();
+            switchAdminTab('tab-admin-reports', document.getElementById('tabAdminBtnReports'));
+            return;
+        }
+        if (postId) {
+            try {
+                const response = await fetch(`${window.location.origin}/api/forum/${encodeURIComponent(postId)}`, {
+                    headers: { 'ngrok-skip-browser-warning': 'true', 'Cache-Control': 'no-cache' }
+                });
+                if (!response.ok) throw new Error('Không tìm thấy bài viết.');
+                const post = await response.json();
+                isForumModalDetail = true;
+                openReportDetailModalWithItem(post);
+            } catch (error) {
+                showToast(error.message || 'Không thể mở bài viết.', 'fa-solid fa-triangle-exclamation');
+            }
+        }
+    } finally {
+        if (button?.isConnected) {
+            button.disabled = false;
+            button.removeAttribute('aria-busy');
+        }
+        if (notificationIcon?.isConnected) notificationIcon.className = originalIconClass;
+    }
+    refreshNotificationBadge();
+}
+
+setInterval(refreshNotificationBadge, 30000);
+
+function applyStrictGuestRBAC() {
+    const userInput = document.getElementById('userInput');
+    if (!userInput) return;
+
+    if (!currentUser) {
+        userInput.placeholder = "🔒 Vui lòng đăng nhập để bắt đầu phiên kiểm duyệt thông tin...";
+        userInput.onclick = () => { triggerGuardedFactCheck(); };
+    } else {
+        userInput.placeholder = "Nhập câu hỏi, dán link hoặc tệp tin để kiểm duyệt với Tavily Search...";
+        userInput.onclick = null;
+    }
+}
+
+function renderSidebarUserProfile() {
+    const authActions = document.getElementById('topbarAuthActions');
+    if (authActions) authActions.style.display = currentUser ? 'none' : 'flex';
+    const inboxButton = document.getElementById('topbarInboxButton');
+    if (inboxButton) inboxButton.style.display = currentUser ? 'inline-flex' : 'none';
+    if (currentUser) refreshNotificationBadge();
+    const container = document.getElementById('sidebarUserSection');
+    if (!container) return;
+
+    if (currentUser) {
+        const initial = (currentUser.username || "U").substring(0, 1).toUpperCase();
+        const displayName = currentUser.fullname || currentUser.username;
+        const adminPill = (isAdminMode && currentUser.is_admin) ? `admin-status` : ``;
+        const avatarClass = (isAdminMode && currentUser.is_admin) ? `user-avatar-circle admin-avatar` : `user-avatar-circle`;
+
+        let adminMenuItem = '';
+        if (isAdminMode && currentUser.is_admin) {
+            adminMenuItem = `
+                <button type="button" class="user-menu-item admin-item" onclick="openAdminDashboard()">
+                    <i class="fa-solid fa-shield-halved" style="color:#ef4444;"></i> <span>Bảng điều khiển Admin</span>
+                </button>
+            `;
+        }
+
+        container.innerHTML = `
+            <div class="user-profile-card" id="userProfileTrigger" onclick="toggleUserMenuPopover(event)">
+                <div class="${avatarClass}">${escapeHtml(initial)}</div>
+                <div class="user-profile-meta">
+                    <span class="user-profile-name" title="${escapeHtml(displayName)}">${escapeHtml(displayName)}</span>
+                    <span class="user-profile-status ${adminPill}">
+                        <span class="status-mini-dot"></span> ${(isAdminMode && currentUser.is_admin) ? 'Quản Trị Viên' : 'Đã kết nối'}
+                    </span>
+                </div>
+                <i class="fa-solid fa-chevron-up user-profile-arrow"></i>
+            </div>
+
+            <div class="user-menu-popover" id="userMenuPopover">
+                ${adminMenuItem}
+                <button type="button" class="user-menu-item" onclick="openAccountModal()">
+                    <i class="fa-solid fa-user-gear" style="color:var(--accent-cyan);"></i> <span>Quản lý tài khoản</span>
+                </button>
+                <button type="button" class="user-menu-item danger-item" onclick="logoutUser()">
+                    <i class="fa-solid fa-right-from-bracket" style="color:#ef4444;"></i> <span>Đăng xuất</span>
+                </button>
+            </div>
+        `;
+    } else {
+        container.innerHTML = `
+            <button type="button" class="guest-login-btn" onclick="openAuthModal()">
+                <i class="fa-solid fa-right-to-bracket motion-icon"></i> <span class="guest-btn-text">Đăng nhập / Đăng ký</span>
+            </button>
+        `;
+    }
+}
+
+function toggleUserMenuPopover(event) {
+    if (event) event.stopPropagation();
+    const pop = document.getElementById('userMenuPopover');
+    if (pop) pop.classList.toggle('open');
+}
+
+document.addEventListener('click', (e) => {
+    const pop = document.getElementById('userMenuPopover');
+    const trigger = document.getElementById('userProfileTrigger');
+    if (pop && pop.classList.contains('open')) {
+        if (!pop.contains(e.target) && (!trigger || !trigger.contains(e.target))) {
+            pop.classList.remove('open');
+        }
+    }
+
+    document.querySelectorAll('.share-popover-menu.open').forEach(menu => {
+        const container = menu.closest('.share-popover-container');
+        if (!container || !container.contains(e.target)) {
+            menu.classList.remove('open');
+        }
+    });
+});
+
+function openAuthModal(actionAfterSuccess = null) {
+    pendingAuthAction = actionAfterSuccess;
+    hideAuthError();
+    document.getElementById('authModal').style.display = 'flex';
+    switchAuthTab('login');
+}
+
+function closeAuthModal() {
+    document.getElementById('authModal').style.display = 'none';
+    hideAuthError();
+}
+
+function switchAuthTab(tab) {
+    hideAuthError();
+    const tabLogin = document.getElementById('tabBtnLogin');
+    const tabReg = document.getElementById('tabBtnRegister');
+    const tabForgot = document.getElementById('tabBtnForgot');
+    const formLogin = document.getElementById('loginForm');
+    const formReg = document.getElementById('registerForm');
+    const forgotContainer = document.getElementById('forgotPasswordContainer');
+    const title = document.getElementById('authModalTitle');
+
+    tabLogin.classList.remove('active');
+    tabReg.classList.remove('active');
+    tabForgot.classList.remove('active');
+    formLogin.style.display = 'none';
+    formReg.style.display = 'none';
+    forgotContainer.style.display = 'none';
+
+    if (tab === 'login') {
+        tabLogin.classList.add('active');
+        formLogin.style.display = 'flex';
+        title.textContent = "Đăng Nhập FactAI";
+        setTimeout(() => document.getElementById('loginIdentifier')?.focus(), 50);
+    } else if (tab === 'register') {
+        tabReg.classList.add('active');
+        formReg.style.display = 'flex';
+        title.textContent = "Đăng Ký Tài Khoản Mới";
+        setTimeout(() => document.getElementById('regUsername')?.focus(), 50);
+    } else if (tab === 'forgot') {
+        tabForgot.classList.add('active');
+        forgotContainer.style.display = 'flex';
+        title.textContent = "Khôi Phục Mật Khẩu Qua Gmail";
+        resetForgotFlow();
+    }
+}
+
+function showAuthError(msg) {
+    const badge = document.getElementById('authErrorBadge');
+    const text = document.getElementById('authErrorText');
+    if (badge && text) {
+        text.textContent = msg || "Đã xảy ra sự cố xác thực. Vui lòng thử lại!";
+        badge.style.display = 'flex';
+    }
+}
+
+function hideAuthError() {
+    const badge = document.getElementById('authErrorBadge');
+    if (badge) badge.style.display = 'none';
+}
+
+function validateRegisterPasswordMatch() {
+    const passEl = document.getElementById('regPassword');
+    const confirmEl = document.getElementById('regConfirmPassword');
+    const msgEl = document.getElementById('regPasswordMismatchMsg');
+    const submitBtn = document.getElementById('regSubmitBtn');
+
+    if (!passEl || !confirmEl || !msgEl) return true;
+
+    const pass = passEl.value;
+    const confirmVal = confirmEl.value;
+
+    if (confirmVal.length > 0 && pass !== confirmVal) {
+        confirmEl.classList.add('input-invalid');
+        msgEl.style.display = 'flex';
+        if (submitBtn) submitBtn.disabled = true;
+        return false;
+    } else {
+        confirmEl.classList.remove('input-invalid');
+        msgEl.style.display = 'none';
+        if (submitBtn) submitBtn.disabled = false;
+        return true;
+    }
+}
+
+function toggleAdminMasterKeyField(checkbox) {
+    const group = document.getElementById('adminMasterKeyGroup');
+    const masterInput = document.getElementById('adminMasterKeyInput');
+    if (!group) return;
+    if (checkbox && checkbox.checked) {
+        group.style.display = 'flex';
+        if (masterInput) masterInput.focus();
+    } else {
+        group.style.display = 'none';
+        if (masterInput) masterInput.value = '';
+    }
+}
+
+async function handleLoginSubmit(e) {
+    e.preventDefault();
+    hideAuthError();
+
+    const identifier = document.getElementById('loginIdentifier').value.trim();
+    const password = document.getElementById('loginPassword').value.trim();
+    const isAdminChecked = document.getElementById('loginIsAdminCheck')?.checked || false;
+    const masterKey = (document.getElementById('adminMasterKeyInput')?.value || "").trim();
+    const btn = document.getElementById('loginSubmitBtn');
+
+    if (!identifier || !password) {
+        showAuthError("Vui lòng nhập đầy đủ tên tài khoản/email và mật khẩu.");
+        return;
+    }
+
+    if (isAdminChecked && !masterKey) {
+        showAuthError("Vui lòng nhập Mã khóa Quản trị Master Key để đăng nhập quyền Admin.");
+        return;
+    }
+
+    await handleAsyncButton(btn, "Đang xác thực...", async () => {
+        try {
+            const res = await fetch(`${window.location.origin}/api/auth/login`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' },
+                body: JSON.stringify({
+                    username_or_email: identifier,
+                    password: password,
+                    is_admin_mode: isAdminChecked,
+                    admin_key: isAdminChecked ? masterKey : null
+                })
+            });
+            const data = await res.json();
+
+            if (!res.ok) {
+                const errorMsg = data.message || data.detail || "Tên tài khoản hoặc mật khẩu không chính xác.";
+                showAuthError(errorMsg);
+                showToast(errorMsg, "fa-solid fa-triangle-exclamation");
+                return;
+            }
+
+            if (isAdminChecked && data.user && data.user.is_admin) {
+                isAdminMode = true;
+                adminMasterKey = masterKey;
+                document.getElementById('nav-admin').style.display = 'flex';
+                document.getElementById('adminHeaderBadge').style.display = 'inline-flex';
+                showToast("Đã kích hoạt chế độ Quản trị viên (Admin Mode)!", "fa-solid fa-shield-virus");
+            } else {
+                isAdminMode = false;
+                adminMasterKey = "";
+                document.getElementById('nav-admin').style.display = 'none';
+                document.getElementById('adminHeaderBadge').style.display = 'none';
+            }
+
+            if (currentUser?.id !== data.user?.id) cachedHistoryData = [];
+            currentUser = data.user;
+            renderSidebarUserProfile();
+            applyStrictGuestRBAC();
+            closeAuthModal();
+            showToast(`Chào mừng trở lại, ${currentUser.fullname || currentUser.username}!`, "fa-solid fa-circle-check");
+
+            await loadConfig();
+            await fetchHistoryData(true);
+
+            if (typeof pendingAuthAction === 'function') {
+                const cb = pendingAuthAction;
+                pendingAuthAction = null;
+                cb();
+            }
+        } catch(err) {
+            showAuthError("Không thể kết nối đến máy chủ xác thực. Vui lòng thử lại!");
+        }
+    });
+}
+
+async function handleRegisterSubmit(e) {
+    e.preventDefault();
+    hideAuthError();
+
+    const username = document.getElementById('regUsername').value.trim();
+    const fullname = document.getElementById('regFullname').value.trim();
+    const email = document.getElementById('regEmail').value.trim().toLowerCase();
+    const password = document.getElementById('regPassword').value.trim();
+    const confirmPassword = document.getElementById('regConfirmPassword').value.trim();
+    const btn = document.getElementById('regSubmitBtn');
+
+    if (password !== confirmPassword) {
+        showAuthError("Mật khẩu xác nhận không trùng khớp với mật khẩu đã nhập!");
+        return;
+    }
+
+    await handleAsyncButton(btn, "Đang tạo tài khoản...", async () => {
+        try {
+            const res = await fetch(`${window.location.origin}/api/auth/register`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' },
+                body: JSON.stringify({
+                    username, email, password,
+                    confirm_password: confirmPassword,
+                    fullname: fullname || ""
+                })
+            });
+            const data = await res.json();
+
+            if (!res.ok) {
+                const errorMsg = data.message || data.detail || "Đăng ký không thành công.";
+                showAuthError(errorMsg);
+                showToast(errorMsg, "fa-solid fa-triangle-exclamation");
+                return;
+            }
+
+            if (currentUser?.id !== data.user?.id) cachedHistoryData = [];
+            currentUser = data.user;
+            isAdminMode = false;
+            adminMasterKey = "";
+            document.getElementById('nav-admin').style.display = 'none';
+            document.getElementById('adminHeaderBadge').style.display = 'none';
+
+            renderSidebarUserProfile();
+            applyStrictGuestRBAC();
+            closeAuthModal();
+            showToast("Đăng ký tài khoản thành công!", "fa-solid fa-circle-check");
+
+            await loadConfig();
+            await fetchHistoryData(true);
+
+            if (typeof pendingAuthAction === 'function') {
+                const cb = pendingAuthAction;
+                pendingAuthAction = null;
+                cb();
+            }
+        } catch(err) {
+            showAuthError("Lỗi kết nối máy chủ khi đăng ký.");
+        }
+    });
+}
+
+/* ==============================================================================
+   13. FORGOT PASSWORD (Gmail 2-Step OTP)
+   ============================================================================== */
+let forgotTargetEmail = "";
+let forgotTargetUsername = "";
+
+function resetForgotFlow() {
+    document.getElementById('forgotStep1Form').style.display = 'flex';
+    document.getElementById('forgotStep2Form').style.display = 'none';
+    document.getElementById('forgotUsernameInput').value = '';
+    document.getElementById('forgotEmailInput').value = '';
+    document.getElementById('forgotTokenInput').value = '';
+    document.getElementById('forgotNewPassInput').value = '';
+    document.getElementById('forgotConfirmPassInput').value = '';
+    forgotTargetEmail = "";
+    forgotTargetUsername = "";
+    setTimeout(() => document.getElementById('forgotUsernameInput')?.focus(), 50);
+}
+
+async function handleForgotStep1Submit(e) {
+    e.preventDefault();
+    hideAuthError();
+
+    const username = document.getElementById('forgotUsernameInput').value.trim();
+    const email = document.getElementById('forgotEmailInput').value.trim().toLowerCase();
+    const btn = document.getElementById('forgotStep1Btn');
+
+    if (!username || !email) {
+        showAuthError("Vui lòng nhập đầy đủ Tên tài khoản và Địa chỉ Gmail đã đăng ký.");
+        return;
+    }
+
+    await handleAsyncButton(btn, "Đang đối soát DB & Gửi OTP...", async () => {
+        try {
+            const res = await fetch(`${window.location.origin}/api/auth/forgot-password`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' },
+                body: JSON.stringify({
+                    username: username,
+                    email: email
+                })
+            });
+            const data = await res.json();
+
+            if (!res.ok) {
+                showAuthError(data.message || "Tên tài khoản hoặc địa chỉ Gmail không chính xác.");
+                return;
+            }
+
+            forgotTargetEmail = email;
+            forgotTargetUsername = username;
+            document.getElementById('forgotTargetEmailDisplay').textContent = email;
+            document.getElementById('forgotStep1Form').style.display = 'none';
+            document.getElementById('forgotStep2Form').style.display = 'flex';
+            showToast("Mã xác thực OTP 6 số đã được gửi qua Gmail!", "fa-solid fa-envelope");
+            setTimeout(() => document.getElementById('forgotTokenInput')?.focus(), 50);
+        } catch (err) {
+            showAuthError("Lỗi kết nối máy chủ khi gửi mã OTP khôi phục.");
+        }
+    });
+}
+
+async function handleForgotStep2Submit(e) {
+    e.preventDefault();
+    hideAuthError();
+
+    const token = document.getElementById('forgotTokenInput').value.trim();
+    const newPass = document.getElementById('forgotNewPassInput').value.trim();
+    const confirmPass = document.getElementById('forgotConfirmPassInput').value.trim();
+    const btn = document.getElementById('forgotStep2Btn');
+
+    if (newPass !== confirmPass) {
+        showAuthError("Mật khẩu xác nhận không trùng khớp!");
+        return;
+    }
+
+    await handleAsyncButton(btn, "Đang đặt lại mật khẩu...", async () => {
+        try {
+            const res = await fetch(`${window.location.origin}/api/auth/reset-password`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' },
+                body: JSON.stringify({
+                    token: token,
+                    new_password: newPass,
+                    confirm_password: confirmPass
+                })
+            });
+            const data = await res.json();
+
+            if (!res.ok) {
+                showAuthError(data.message || "Mã xác thực không đúng hoặc đã hết hạn.");
+                return;
+            }
+
+            showToast("Đặt lại mật khẩu thành công! Vui lòng đăng nhập lại.", "fa-solid fa-circle-check");
+            switchAuthTab('login');
+            document.getElementById('loginIdentifier').value = forgotTargetUsername || forgotTargetEmail;
+        } catch (err) {
+            showAuthError("Lỗi kết nối máy chủ khi cập nhật mật khẩu mới.");
+        }
+    });
+}
+
+/* ==============================================================================
+   14. ACCOUNT MANAGEMENT
+   ============================================================================== */
+function openAccountModal() {
+    if (!currentUser) {
+        openAuthModal();
+        return;
+    }
+    const pop = document.getElementById('userMenuPopover');
+    if (pop) pop.classList.remove('open');
+
+    const initial = (currentUser.username || "U").substring(0, 1).toUpperCase();
+    document.getElementById('accModalAvatar').textContent = initial;
+    document.getElementById('accModalUsername').textContent = currentUser.fullname ? `${currentUser.fullname} (@${currentUser.username})` : `@${currentUser.username}`;
+    document.getElementById('accModalEmail').textContent = currentUser.email;
+    document.getElementById('accModalCreated').textContent = `Ngày tạo: ${currentUser.created_at || 'Mới khởi tạo'}`;
+
+    document.getElementById('oldPassword').value = '';
+    document.getElementById('newPassword').value = '';
+    document.getElementById('confirmNewPassword').value = '';
+
+    document.getElementById('accountModal').style.display = 'flex';
+}
+
+function closeAccountModal() {
+    document.getElementById('accountModal').style.display = 'none';
+}
+
+async function handleChangePasswordSubmit(e) {
+    e.preventDefault();
+    const oldPassword = document.getElementById('oldPassword').value.trim();
+    const newPassword = document.getElementById('newPassword').value.trim();
+    const confirmNewPassword = document.getElementById('confirmNewPassword').value.trim();
+    const btn = document.getElementById('btnChangePassSubmit');
+
+    if (newPassword !== confirmNewPassword) {
+        alert("Mật khẩu mới xác nhận không khớp!");
+        return;
+    }
+
+    await handleAsyncButton(btn, "Đang cập nhật...", async () => {
+        try {
+            const res = await fetch(`${window.location.origin}/api/auth/change-password`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' },
+                body: JSON.stringify({ old_password: oldPassword, new_password: newPassword })
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                alert(data.detail || "Không thể đổi mật khẩu.");
+                return;
+            }
+            showToast("Đổi mật khẩu thành công!", "fa-solid fa-key");
+            closeAccountModal();
+        } catch(err) {
+            alert("Lỗi kết nối khi gửi yêu cầu đổi mật khẩu.");
+        }
+    });
+}
+
+async function logoutUser() {
+    try {
+        await fetch(`${window.location.origin}/api/auth/logout`, {
+            method: 'POST',
+            headers: { 'ngrok-skip-browser-warning': 'true' }
+        });
+    } catch(e) {}
+
+    currentUser = null;
+    isAdminMode = false;
+    adminMasterKey = "";
+
+    const savedTheme = localStorage.getItem('factai_theme');
+    localStorage.clear();
+    if (savedTheme) localStorage.setItem('factai_theme', savedTheme);
+    sessionStorage.clear();
+
+    document.getElementById('nav-admin').style.display = 'none';
+    document.getElementById('adminHeaderBadge').style.display = 'none';
+    renderSidebarUserProfile();
+    applyStrictGuestRBAC();
+    closeAccountModal();
+    showToast("Đã đăng xuất tài khoản an toàn!", "fa-solid fa-right-from-bracket");
+    cachedHistoryData = [];
+    renderHistoryList([]);
+    await loadConfig();
+    navigateToHome();
+}
+
+/* ==============================================================================
+   15. CONFIGURATION (BYOK)
+   ============================================================================== */
+async function loadConfig() {
+    try {
+        const res = await fetch(`${window.location.origin}/api/config`, {
+            headers: { 'ngrok-skip-browser-warning': 'true', 'Cache-Control': 'no-cache' }
+        });
+        if (res.ok) {
+            const data = await res.json();
+            document.getElementById('cfgModel').value = data.model || 'gemma-4-26b-a4b-it';
+            document.getElementById('cfgApiKey').value = data.api_key || '';
+            document.getElementById('cfgTavilyApiKey').value = data.tavily_api_key || '';
+            document.getElementById('cfgTavilyMaxResults').value = data.tavily_max_results || 5;
+            document.getElementById('cfgTavilySearchDepth').value = data.tavily_search_depth || 'advanced';
+            document.getElementById('cfgPrompt').value = data.system_prompt || '';
+            document.getElementById('cfgMaxPromptWords').value = data.max_prompt_words || 3500;
+            document.getElementById('cfgMaxFiles').value = data.max_files || 5;
+            document.getElementById('cfgMaxUrlWords').value = data.max_url_words || 3500;
+            const audioWordsEl = document.getElementById('cfgMaxAudioWords');
+            if (audioWordsEl) audioWordsEl.value = data.max_audio_words || 3500;
+            const audioLangEl = document.getElementById('cfgAudioLanguage');
+            if (audioLangEl) audioLangEl.value = data.audio_transcription_language || 'vi-VN';
+
+            currentLimits = {
+                max_prompt_words: data.max_prompt_words || 3500,
+                max_files: data.max_files || 5,
+                max_url_words: data.max_url_words || 3500,
+                max_audio_words: data.max_audio_words || 3500
+            };
+            document.getElementById('activeModelBadge').textContent = data.model || 'gemma-4-26b-a4b-it';
+        }
+    } catch (e) {}
+}
+
+function openSettings() { document.getElementById('settingsModal').style.display = 'flex'; }
+function closeSettings() { document.getElementById('settingsModal').style.display = 'none'; }
+
+async function saveSettings() {
+    if (!currentUser) {
+        openAuthModal();
+        return;
+    }
+    const saveBtn = document.getElementById('btnSaveSettings');
+    const model = document.getElementById('cfgModel').value;
+    const api_key = document.getElementById('cfgApiKey').value.trim();
+    const tavily_api_key = document.getElementById('cfgTavilyApiKey').value.trim();
+    const tavily_max_results = parseInt(document.getElementById('cfgTavilyMaxResults').value) || 5;
+    const tavily_search_depth = document.getElementById('cfgTavilySearchDepth').value || 'advanced';
+    const system_prompt = document.getElementById('cfgPrompt').value;
+    const max_prompt_words = parseInt(document.getElementById('cfgMaxPromptWords').value) || 3500;
+    const max_files = parseInt(document.getElementById('cfgMaxFiles').value) || 5;
+    const max_url_words = parseInt(document.getElementById('cfgMaxUrlWords').value) || 3500;
+    const max_audio_words = parseInt(document.getElementById('cfgMaxAudioWords')?.value || 3500) || 3500;
+    const audio_transcription_language = document.getElementById('cfgAudioLanguage')?.value || 'vi-VN';
+
+    await handleAsyncButton(saveBtn, "Đang lưu...", async () => {
+        try {
+            const res = await fetch(`${window.location.origin}/api/config`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' },
+                body: JSON.stringify({
+                    model, api_key, tavily_api_key, tavily_max_results,
+                    tavily_search_depth, tavily_include_raw_content: true,
+                    system_prompt, max_prompt_words, max_files, max_url_words,
+                    max_audio_words, audio_transcription_language
+                })
+            });
+            const data = await res.json();
+            if (res.ok) {
+                currentLimits = { max_prompt_words, max_files, max_url_words, max_audio_words };
+                document.getElementById('activeModelBadge').textContent = model;
+                closeSettings();
+                showToast("Đã lưu cấu hình và mã hóa 2 chiều API Key an toàn!", "fa-solid fa-shield-halved");
+            } else {
+                alert(data.detail || "Không thể lưu cấu hình.");
+            }
+        } catch(e) {
+            alert("Lỗi kết nối khi lưu cấu hình.");
+        }
+    });
+}
+
+async function confirmResetSettings() {
+    if (!currentUser) return;
+    const resetBtn = document.getElementById('btnResetSettings');
+    const confirmed = confirm("Bạn có chắc chắn muốn xóa cấu hình riêng và khôi phục về mặc định gốc của hệ thống?");
+    if (!confirmed) return;
+
+    await handleAsyncButton(resetBtn, "Đang khôi phục...", async () => {
+        try {
+            const res = await fetch(`${window.location.origin}/api/config/reset`, {
+                method: 'POST',
+                headers: { 'ngrok-skip-browser-warning': 'true' }
+            });
+            if (res.ok) {
+                await loadConfig();
+                showToast("Đã khôi phục về cấu hình mặc định gốc thành công!", "fa-solid fa-rotate-left");
+            }
+        } catch(e) {}
+    });
+}
+
+function switchTab(tabId, btnElement) {
+    document.querySelectorAll('#settingsModal .tab-btn').forEach(btn => btn.classList.remove('active'));
+    document.querySelectorAll('#settingsModal .tab-content').forEach(content => content.classList.remove('active'));
+    if (btnElement) btnElement.classList.add('active');
+    const targetContent = document.getElementById(tabId);
+    if (targetContent) targetContent.classList.add('active');
+}
+
+function toggleApiKeyVisibility(inputId, iconId) {
+    const input = document.getElementById(inputId);
+    const icon = document.getElementById(iconId);
+    if (!input || !icon) return;
+    if (input.type === 'password') {
+        input.type = 'text';
+        icon.className = 'fa-solid fa-eye-slash';
+    } else {
+        input.type = 'password';
+        icon.className = 'fa-solid fa-eye';
+    }
+}
+
+function triggerGuardedFactCheck() {
+    if (!currentUser) {
+        openAuthModal(() => { showDemo(); });
+        return;
+    }
+    showDemo();
+}
+
+function triggerGuardedHistory() {
+    if (!currentUser) {
+        openAuthModal(() => { openHistoryModal(); });
+        return;
+    }
+    openHistoryModal();
+}
+
+function triggerGuardedSettings() {
+    if (!currentUser) {
+        openAuthModal(() => { openSettings(); });
+        return;
+    }
+    openSettings();
+}
+
+/* ==============================================================================
+   16. MULTI-SESSION ENGINE
+   ============================================================================== */
+function generateSessionTitle(promptText) {
+    if (!promptText || !promptText.trim()) return "Phiên kiểm duyệt mới";
+    const clean = cleanHistoryQueryText(promptText);
+    const words = clean.split(/\s+/).filter(Boolean);
+    if (words.length <= 6) return words.join(" ");
+    return words.slice(0, 6).join(" ") + "...";
+}
+
+function createNewChatSession(autoSwitch = true, customTitle = null) {
+    const newId = `sess_${Date.now()}_${Math.floor(Math.random() * 9000 + 1000)}`;
+    const sessionCount = chatSessions.length + 1;
+    const newTitle = customTitle || `Phiên kiểm duyệt #${sessionCount}`;
+
+    const sessionObj = getOrCreateSession(newId, newTitle);
+    chatSessions.push(sessionObj);
+
+    if (autoSwitch) {
+        switchChatSession(newId);
+    } else {
+        renderChatSessionsTabs();
+    }
+    return sessionObj;
+}
+
+function renderSessionWaitingState(session) {
+    const label = session.taskStatus === "QUEUED"
+        ? "Đang chờ lượt xử lý AI; yêu cầu vẫn được giữ..."
+        : session.taskStatus === "PROCESSING"
+            ? "Đang xử lý và chờ dữ liệu AI..."
+            : session.waitingLabel;
+    return `<div class="session-waiting-state"><i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i><span class="stream-status-label">${escapeHtml(label)}</span></div>`;
+}
+
+function switchChatSession(targetSessionId) {
+    if (activeSessionId === targetSessionId) return;
+
+    const messagesBox = document.getElementById('messagesContainer');
+    if (activeSessionId && messagesBox) {
+        const currentSession = session_store[activeSessionId];
+        if (currentSession) {
+            currentSession.messagesHtml = messagesBox.innerHTML;
+        }
+    }
+
+    activeSessionId = targetSessionId;
+    const targetSession = session_store[targetSessionId];
+    if (!targetSession) return;
+
+    if (messagesBox) {
+        messagesBox.innerHTML = targetSession.messagesHtml || "";
+        if (targetSession.reportId) {
+            messagesBox.setAttribute('data-loaded-id', targetSession.reportId);
+            activeWorkspaceReportId = targetSession.reportId;
+        } else {
+            messagesBox.removeAttribute('data-loaded-id');
+            activeWorkspaceReportId = null;
+        }
+
+        if (targetSession.isGenerating && targetSession.reportId) {
+            const activeBubble = document.getElementById(`bot-bubble-${targetSession.reportId}`);
+            if (activeBubble) {
+                const contentToRender = targetSession.streamBuffer || targetSession.fullMarkdownText;
+                activeBubble.innerHTML = contentToRender
+                    ? formatSearchSources(contentToRender) + '<span class="typing-cursor"></span>'
+                    : renderSessionWaitingState(targetSession);
+                targetSession.messagesHtml = messagesBox.innerHTML;
+            }
+        }
+    }
+
+    updateChatGeneratingUI(targetSession.isGenerating);
+    renderChatSessionsTabs();
+
+    const chatScrollContainer = document.getElementById('chatBox');
+    if (chatScrollContainer) {
+        chatScrollContainer.scrollTop = chatScrollContainer.scrollHeight;
+    }
+
+    if (targetSession.reportId) {
+        refreshSessionReportFromHistory(targetSession.id, targetSession.reportId);
+    }
+}
+
+function persistSessionBubble(session, bubbleId, bubbleElement) {
+    if (!session || !bubbleElement) return;
+
+    const messagesBox = document.getElementById('messagesContainer');
+    if (activeSessionId === session.id && messagesBox && messagesBox.contains(bubbleElement)) {
+        session.messagesHtml = messagesBox.innerHTML;
+        return;
+    }
+
+    const storedMessages = document.createElement('div');
+    storedMessages.innerHTML = session.messagesHtml || "";
+    const storedBubble = Array.from(storedMessages.querySelectorAll('[id]'))
+        .find(element => element.id === bubbleId);
+    if (storedBubble) storedBubble.innerHTML = bubbleElement.innerHTML;
+    session.messagesHtml = storedMessages.innerHTML;
+}
+
+async function refreshSessionReportFromHistory(sessionId, reportId, expectedGeneration = null) {
+    const requestedSession = session_store[sessionId];
+    if (!requestedSession || requestedSession.isGenerating) return false;
+    const requestGeneration = expectedGeneration ?? requestedSession.requestGeneration;
+
+    try {
+        const res = await fetch(`${window.location.origin}/api/history/${encodeURIComponent(reportId)}`, {
+            headers: { 'ngrok-skip-browser-warning': 'true', 'Cache-Control': 'no-cache' }
+        });
+        if (!res.ok) {
+            if (res.status !== 404) console.warn(`[SESSION HISTORY SYNC] Request failed: ${res.status}`);
+            return;
+        }
+
+        const item = await res.json();
+        const session = session_store[sessionId];
+        if (!session || session.reportId !== reportId ||
+            session.requestGeneration !== requestGeneration || session.isGenerating) return false;
+
+        const content = item.full_report || item.ai_analysis || item.report_summary || "";
+        if (!content) return false;
+
+        const historyStatus = String(item.status || "").toUpperCase();
+        const terminalStatus = ["COMPLETED", "SUCCESS", "ERROR", "STOPPED", "CANCELLED"].includes(historyStatus);
+        if (!terminalStatus || session.isGenerating) return false;
+
+        session.fullMarkdownText = item.full_report || item.ai_analysis || content;
+        session.streamBuffer = session.fullMarkdownText;
+        session.status = historyStatus;
+        session.isGenerating = false;
+        session.historySnapshotRendered = true;
+        if (session.lockToken) {
+            releaseGlobalAILock(session.lockToken);
+            session.lockToken = null;
+        }
+
+        const fullContent = item.full_report || item.ai_analysis || item.report_summary || "";
+        const contentWithSources = appendVerifiedSourcesMarkdown(fullContent, item.sources_verified);
+        const reportHtml = formatSearchSources(contentWithSources);
+        let bubbleHtml = reportHtml;
+        if (historyStatus === "COMPLETED" || historyStatus === "SUCCESS") {
+            bubbleHtml += renderFeedbackBarHTML(
+                reportId,
+                item.agree_count || 0,
+                item.disagree_count || 0,
+                item.comments || [],
+                fullContent,
+                false,
+                false
+            );
+        } else if (historyStatus !== "ERROR") {
+            bubbleHtml += `<div style="border:1.5px solid #94a3b8; background:rgba(148,163,184,0.08); border-radius:12px; padding:12px 16px; margin:12px 0; color:var(--text-primary);">🛑 Phiên kiểm duyệt này đã dừng.</div>`;
+        }
+
+        const messagesBox = document.getElementById('messagesContainer');
+        const liveBubble = activeSessionId === session.id
+            ? document.getElementById(`bot-bubble-${reportId}`)
+            : null;
+        if (liveBubble) {
+            liveBubble.innerHTML = bubbleHtml;
+            session.messagesHtml = messagesBox ? messagesBox.innerHTML : session.messagesHtml;
+        } else {
+            const storedMessages = document.createElement('div');
+            storedMessages.innerHTML = session.messagesHtml || "";
+            const storedBubble = Array.from(storedMessages.querySelectorAll('[id]'))
+                .find(element => element.id === `bot-bubble-${reportId}`);
+            if (storedBubble) {
+                storedBubble.innerHTML = bubbleHtml;
+                session.messagesHtml = storedMessages.innerHTML;
+            }
+        }
+
+        if (terminalStatus) {
+            if (window.renderMathInElement && liveBubble) {
+                renderMathInElement(liveBubble, {
+                    delimiters: [{left: '$$', right: '$$', display: true}, {left: '$', right: '$', display: false}],
+                    throwOnError: false
+                });
+            }
+            syncActiveSessionGeneratingUI();
+            renderChatSessionsTabs();
+        }
+        return true;
+    } catch (error) {
+        console.warn("[SESSION HISTORY SYNC] Could not refresh report from history:", error);
+        return false;
+    }
+}
+
+function closeChatSession(sessionId, event) {
+    if (event) event.stopPropagation();
+
+    const targetIdx = chatSessions.findIndex(s => s.id === sessionId);
+    if (targetIdx === -1) return;
+
+    const sessionToClose = session_store[sessionId];
+    if (sessionToClose && sessionToClose.abortController) {
+        try {
+            sessionToClose.abortController.abort();
+        } catch(e) {}
+    }
+
+    if (sessionToClose?.lockToken) {
+        releaseGlobalAILock(sessionToClose.lockToken);
+        sessionToClose.lockToken = null;
+    }
+
+    if (sessionToClose?.reportId) {
+        releaseReportDetailOwnership(sessionToClose.reportId, `session:${sessionId}`);
+    }
+    delete session_store[sessionId];
+    chatSessions.splice(targetIdx, 1);
+
+    if (chatSessions.length === 0) {
+        createNewChatSession(true);
+        return;
+    }
+
+    if (activeSessionId === sessionId) {
+        const nextSession = chatSessions[Math.max(0, targetIdx - 1)];
+        switchChatSession(nextSession.id);
+    } else {
+        renderChatSessionsTabs();
+    }
+}
+
+function renderChatSessionsTabs() {
+    const container = document.getElementById('chatSessionsTabsList');
+    const bar = document.getElementById('chatSessionsBar');
+    if (!container || !bar) return;
+
+    if (document.body.classList.contains('poster-mode')) {
+        bar.style.display = 'none';
+        return;
+    }
+
+    bar.style.display = 'flex';
+
+    container.innerHTML = chatSessions.map(session => {
+        const isActive = (session.id === activeSessionId) ? 'active' : '';
+        const isGenClass = session.isGenerating ? 'generating' : '';
+        const statusIcon = session.isGenerating
+            ? `<i class="fa-solid fa-spinner fa-spin" style="color:var(--accent-cyan); font-size:0.76rem;"></i>`
+            : (session.messagesHtml ? `<i class="fa-solid fa-check" style="color:#10b981; font-size:0.74rem;"></i>` : `<i class="fa-regular fa-comment" style="color:var(--text-secondary); font-size:0.74rem;"></i>`);
+
+        return `
+            <div class="session-tab-item ${isActive} ${isGenClass}" onclick="switchChatSession('${session.id}')" title="${escapeHtml(session.title)}">
+                ${statusIcon}
+                <span class="session-tab-title">${escapeHtml(session.title)}</span>
+                <i class="fa-solid fa-xmark session-tab-close" onclick="closeChatSession('${session.id}', event)" title="Đóng phiên"></i>
+            </div>
+        `;
+    }).join('');
+}
+
+/* ==============================================================================
+   17. [VẤN ĐỀ 4] GLOBAL AI LOCK STATE MACHINE
+   ============================================================================== */
+function updateChatGeneratingUI(generating) {
+    const sendBtn = document.getElementById('sendActionBtn');
+    const stopBtn = document.getElementById('stopActionBtn');
+    const userInput = document.getElementById('userInput');
+    const requestBusy = generating || isGlobalAILocked || isGlobalAIRequestPending;
+
+    if (requestBusy) {
+        if (sendBtn) {
+            sendBtn.style.display = 'none';
+            sendBtn.disabled = true;
+            sendBtn.classList.remove('btn-disabled', 'processing-state');
+        }
+        if (stopBtn) {
+            stopBtn.style.display = generating ? 'inline-flex' : 'none';
+        }
+        if (userInput) {
+            userInput.disabled = true;
+            userInput.style.opacity = '0.55';
+            userInput.style.cursor = 'not-allowed';
+        }
+    } else {
+        if (sendBtn) {
+            sendBtn.style.display = 'inline-flex';
+            sendBtn.disabled = false;
+            sendBtn.classList.remove('btn-disabled', 'processing-state');
+            sendBtn.innerHTML = `<span>Kiểm Duyệt</span> <i class="fa-solid fa-paper-plane motion-icon"></i>`;
+        }
+        if (stopBtn) {
+            stopBtn.style.display = 'none';
+        }
+        if (userInput) {
+            userInput.disabled = false;
+            userInput.style.opacity = '1';
+            userInput.style.cursor = 'text';
+        }
+    }
+}
+
+function syncActiveSessionGeneratingUI() {
+    const activeSession = activeSessionId ? session_store[activeSessionId] : null;
+    updateChatGeneratingUI(activeSession?.isGenerating ?? false);
+}
+
+function reserveGlobalAIRequest() {
+    if (isGlobalAILocked || isGlobalAIRequestPending) return false;
+    isGlobalAIRequestPending = true;
+    syncActiveSessionGeneratingUI();
+    return true;
+}
+
+function releaseGlobalAIRequestReservation() {
+    isGlobalAIRequestPending = false;
+    syncActiveSessionGeneratingUI();
+}
+
+function syncGlobalAILockState() {
+    const latestLock = Array.from(activeGlobalAILocks.entries()).at(-1) || null;
+    isGlobalAILocked = activeGlobalAILocks.size > 0;
+    globalAILockToken = latestLock ? latestLock[0] : null;
+    globalAILockSessionId = latestLock ? latestLock[1].sessionId : null;
+    globalAILockStartTime = latestLock ? latestLock[1].startedAt : 0;
+}
+
+function applyGlobalAILock(sessionId) {
+    const lockToken = ++globalAILockSequence;
+    activeGlobalAILocks.set(lockToken, {
+        sessionId,
+        startedAt: Date.now()
+    });
+    syncGlobalAILockState();
+
+    const session = session_store[sessionId];
+    if (session) session.lockToken = lockToken;
+    syncActiveSessionGeneratingUI();
+    return lockToken;
+}
+
+function releaseGlobalAILock(lockToken = null) {
+    const tokenToRelease = lockToken ?? globalAILockToken;
+    if (tokenToRelease !== null) activeGlobalAILocks.delete(tokenToRelease);
+    syncGlobalAILockState();
+
+    syncActiveSessionGeneratingUI();
+}
+
+/* ==============================================================================
+   18. GATEKEEPER HELPERS
+   ============================================================================== */
+function isGroupBContent(text) {
+    if (!text) return false;
+    return text.includes("thuộc dạng thông tin cá nhân hoặc trạng thái cảm xúc chủ quan") ||
+           text.includes("trạng thái cảm xúc chủ quan");
+}
+
+function isGroupACContent(text) {
+    if (!text) return false;
+    return text.includes("thiếu ngữ cảnh hoặc không chứa tuyên bố thực tế cần thẩm định") ||
+           text.includes("không chứa tuyên bố thực tế");
+}
+
+function isGatekeeperContent(text) {
+    return isGroupBContent(text) || isGroupACContent(text);
+}
+
+function cleanHistoryQueryText(rawQuery) {
+    if (!rawQuery) return "Kiểm duyệt dữ liệu";
+    let q = String(rawQuery).trim();
+    const cutIndex = q.search(/DỮ LIỆU CÀO TRỰC TIẾP TỪ URL|--- NỘI DUNG TỆP|\[HỆ THỐNG\]|--- BẢN GỠ BĂNG ÂM THANH|DỮ LIỆU VIDEO ĐÃ ĐƯỢC PHÂN TÁCH/i);
+    if (cutIndex !== -1) {
+        q = q.substring(0, cutIndex).trim();
+    }
+    q = deduplicateUrlsInText(q);
+    return q.trim().replace(/^\s+/, '') || "Kiểm duyệt dữ liệu";
+}
+
+/* ==============================================================================
+   19. LINK CARD RENDERER + SOURCES ACCORDION
+   ============================================================================== */
+function _buildUserLinkCardHTML(url) {
+    if (!url || typeof url !== "string") return "";
+    const cleanUrl = url.trim();
+    if (!cleanUrl) return "";
+    let parsedUrl;
+    try {
+        parsedUrl = new URL(cleanUrl);
+    } catch {
+        return "";
+    }
+    if (!["http:", "https:"].includes(parsedUrl.protocol)) return "";
+    const safeUrl = parsedUrl.href;
+
+    const dClass = classifySourceDomainClient(cleanUrl);
+    const domain = getDomainFromUrl(cleanUrl);
+
+    let badgeClass = "web-badge";
+    let badgeIcon = "fa-solid fa-globe";
+    let badgeLabel = "Web";
+
+    if (dClass === "OFFICIAL_GOV") {
+        badgeClass = "gov-badge";
+        badgeIcon = "fa-solid fa-landmark";
+        badgeLabel = "Chính phủ";
+    } else if (dClass === "OFFICIAL_MEDIA") {
+        badgeClass = "media-badge";
+        badgeIcon = "fa-solid fa-newspaper";
+        badgeLabel = "Báo chí";
+    } else if (dClass === "SOCIAL_MEDIA") {
+        badgeClass = "social-badge";
+        badgeIcon = "fa-solid fa-share-nodes";
+        badgeLabel = "MXH";
+    }
+
+    const titleText = domain.length > 60 ? domain.substring(0, 57) + "..." : domain;
+
+    return `
+        <a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="user-link-card" title="${escapeHtml(safeUrl)}" onclick="event.stopPropagation()">
+            <div class="user-link-card-main">
+                <span class="user-link-domain-badge ${badgeClass}">
+                    <i class="${badgeIcon}"></i> ${badgeLabel}
+                </span>
+                <span class="user-link-card-title">${escapeHtml(titleText)}</span>
+            </div>
+            <i class="fa-solid fa-arrow-up-right-from-square user-link-card-arrow"></i>
+        </a>
+    `;
+}
+
+function renderUserPromptWithPills(rawText, urlList = []) {
+    const cleanTextDedup = deduplicateUrlsInText(rawText);
+    if (!cleanTextDedup && (!urlList || urlList.length === 0)) {
+        return '<span style="color:var(--text-secondary); font-style:italic;">[Kiểm duyệt tệp tin]</span>';
+    }
+
+    const urlRegex = /(https?:\/\/[^\s]+)/g;
+    const seenCanons = new Set();
+    let uniqueUrls = [];
+
+    (Array.isArray(urlList) ? urlList : []).forEach(u => {
+        if (typeof u !== "string") return;
+        const c = cleanCanonicalUrl(u);
+        if (c && !seenCanons.has(c)) {
+            seenCanons.add(c);
+            uniqueUrls.push(u.trim());
+        }
+    });
+
+    const textMatches = (cleanTextDedup || '').match(urlRegex);
+    if (textMatches) {
+        textMatches.forEach(u => {
+            const cleanUrl = u.replace(/[.,;!?]+$/, '');
+            const c = cleanCanonicalUrl(cleanUrl);
+            if (c && !seenCanons.has(c)) {
+                seenCanons.add(c);
+                uniqueUrls.push(cleanUrl.trim());
+            }
+        });
+    }
+
+    let textWithoutUrls = (cleanTextDedup || '')
+        .replace(urlRegex, url => {
+            const cleanUrl = url.replace(/[.,;!?]+$/, '');
+            return url.slice(cleanUrl.length);
+        })
+        .trim();
+
+    let cardsHtml = '';
+    if (uniqueUrls.length > 0) {
+        cardsHtml = '<div class="user-link-card-list">' +
+            uniqueUrls.map(u => _buildUserLinkCardHTML(u)).join('') +
+            '</div>';
+    }
+
+    let textContentHtml = '';
+    if (textWithoutUrls) {
+        textContentHtml = `<div style="margin-top:4px; line-height:1.55;">${escapeHtml(textWithoutUrls).replace(/\n/g, '<br>')}</div>`;
+    }
+
+    return cardsHtml + textContentHtml;
+}
+
+function renderAudioForensicBadgeHTML(forensics, transcript) {
+    if (!forensics || typeof forensics !== "object") {
+        if (transcript && String(transcript).trim()) {
+            return `<div class="audio-transcript-box">${escapeHtml(transcript)}</div>`;
+        }
+        return "";
+    }
+
+    const riskLevel = forensics.risk_level || "UNKNOWN";
+    const riskScore = typeof forensics.risk_score === "number" ? forensics.risk_score : 0;
+
+    let badgeClass = "risk-unknown";
+    let badgeIcon = "fa-solid fa-circle-question";
+    let badgeLabel = "Chưa xác định";
+
+    if (riskLevel === "NATURAL_LIKELY") {
+        badgeClass = "risk-natural"; badgeIcon = "fa-solid fa-circle-check"; badgeLabel = "Tự nhiên (khả năng cao)";
+    } else if (riskLevel === "LOW_RISK_MILD_ANOMALY") {
+        badgeClass = "risk-low"; badgeIcon = "fa-solid fa-circle-info"; badgeLabel = "Bất thường nhẹ";
+    } else if (riskLevel === "MEDIUM_RISK_SUSPICIOUS") {
+        badgeClass = "risk-medium"; badgeIcon = "fa-solid fa-triangle-exclamation"; badgeLabel = "Đáng ngờ";
+    } else if (riskLevel === "HIGH_RISK_DEEPFAKE") {
+        badgeClass = "risk-high"; badgeIcon = "fa-solid fa-skull-crossbones"; badgeLabel = "Nghi vấn Deepfake cao";
+    }
+
+    let html = `
+        <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-top:6px;">
+            <span class="audio-forensic-badge ${badgeClass}">
+                <i class="${badgeIcon}"></i> ${escapeHtml(badgeLabel)} (${riskScore}/100)
+            </span>
+        </div>
+    `;
+
+    const transcriptText = transcript ? String(transcript).trim() : "";
+    if (transcriptText) {
+        const preview = transcriptText.length > 400 ? transcriptText.substring(0, 400) + "..." : transcriptText;
+        html += `<div class="audio-transcript-box">${escapeHtml(preview)}</div>`;
+    }
+
+    return html;
+}
+
+function autoResizeTextarea(textareaEl) {
+    if (!textareaEl) return;
+    textareaEl.style.height = 'auto';
+    textareaEl.style.height = Math.max(75, textareaEl.scrollHeight) + 'px';
+}
+
+function appendVerifiedSourcesMarkdown(markdownText, sources) {
+    const content = String(markdownText || "");
+    const hasSourceSection = /(?:^|\n)\s*(?:---\s*)?(?:🔍\s*)?(?:NGUỒN THAM KHẢO|DẤU VẾT TRUY XUẤT NGUỒN GỐC DỮ LIỆU|DANH SÁCH (?:CÁC )?NGUỒN TRÍCH DẪN|SOURCES:)/im.test(content);
+    if (!Array.isArray(sources) || sources.length === 0 || hasSourceSection) {
+        return content;
+    }
+
+    const timingMatch = content.match(/\n---\s*\n\*\*⏱️ TTFT:\*\*([\s\S]*)$/);
+    const reportBody = timingMatch ? content.slice(0, timingMatch.index).trimEnd() : content.trimEnd();
+    const sourceLines = sources
+        .map((source, position) => {
+            const rawUrl = String(source?.url || source?.uri || "").trim();
+            let parsedUrl;
+            try {
+                parsedUrl = new URL(rawUrl);
+            } catch {
+                return "";
+            }
+            if (!["http:", "https:"].includes(parsedUrl.protocol)) return "";
+
+            const index = Number.parseInt(source?.index, 10) || position + 1;
+            const title = String(source?.title || `Nguồn #${index}`)
+                .replace(/[\\[\]]/g, "\\$&")
+                .replace(/\s+/g, " ")
+                .trim();
+            const safeUrl = rawUrl.replace(/[()]/g, character => character === "(" ? "%28" : "%29");
+            return `- [Nguồn #${index} — ${title}](${safeUrl})`;
+        })
+        .filter(Boolean);
+
+    if (sourceLines.length === 0) return content;
+
+    const sourcesBlock = `--- 🔍 NGUỒN THAM KHẢO & ĐỐI CHIẾU THỰC TẾ (${sourceLines.length} nguồn) ---\n${sourceLines.join("\n")}`;
+    const timingFooter = timingMatch ? `\n\n---\n**⏱️ TTFT:**${timingMatch[1]}` : "";
+    return `${reportBody}\n\n${sourcesBlock}${timingFooter}`;
+}
+
+function renderResponseTiming(timingText) {
+    const timing = timingText.match(
+        /^\*\*⏱️ TTFT:\*\*\s*([\d.]+)\s*giây\s*·\s*\*\*Thời gian hoàn tất:\*\*\s*([\d.]+)\s*giây/i
+    );
+    if (!timing) return `<div class="response-timing">${escapeHtml(timingText)}</div>`;
+    return `
+        <div class="response-timing" aria-label="Thời gian tạo phản hồi">
+            <span>TTFT ${escapeHtml(timing[1])} giây</span>
+            <span>Hoàn tất ${escapeHtml(timing[2])} giây</span>
+        </div>`;
+}
+
+function formatSearchSources(markdownText) {
+    if (!markdownText) return '';
+
+    const sourceMarker = /(?:--- 🔍 DẤU VẾT TRUY XUẤT NGUỒN GỐC DỮ LIỆU ---|--- 🔍 NGUỒN THAM KHẢO & ĐỐI CHIẾU THỰC TẾ(?:\s*\(\d+\s*nguồn\))?\s*---|--- NGUỒN THAM KHẢO ---|(?:\*\*)?\s*DANH SÁCH (?:CÁC )?NGUỒN TRÍCH DẪN\s*:?(?:\*\*)?|Sources:|Nguồn tham khảo:)([\s\S]*)/i;
+    const match = markdownText.match(sourceMarker);
+    const standaloneTimingMatch = markdownText.match(/\n---\s*\n(\*\*⏱️ TTFT:\*\*[\s\S]*)$/);
+    const standaloneTimingHtml = standaloneTimingMatch
+        ? renderResponseTiming(standaloneTimingMatch[1].trim())
+        : "";
+    const contentWithoutStandaloneTiming = standaloneTimingMatch
+        ? markdownText.slice(0, standaloneTimingMatch.index).trimEnd()
+        : markdownText;
+    const cleanReportBody = content => content
+        .replace(/^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?\[Nguồn #\d+\](?:\*\*)?[^\n]*$/gim, '')
+        .replace(/[ \t]*\[Nguồn #\d+\](?:\((?:https?:\/\/[^)\s]+)\))?/gi, '')
+        .replace(/\[([^\]]+)\]\(https?:\/\/[^)\s]+\)/gi, '$1')
+        .replace(/https?:\/\/[^\s)\>]+/gi, '')
+        .replace(/(^|\n)[ \t]*\/\/[^\n]*/g, '$1');
+
+    if (match) {
+        const mainContent = markdownText.replace(sourceMarker, '').trim();
+        const sourcesRaw = match[1].trim();
+        const timingMatch = sourcesRaw.match(/\n---\s*\n(\*\*⏱️ TTFT:\*\*[\s\S]*)$/);
+        const sourcesContent = timingMatch
+            ? sourcesRaw.slice(0, timingMatch.index).trim()
+            : sourcesRaw;
+
+        const markdownLinkRegex = /\[([^\]]+)\]\((https?:\/\/[^\s\)]+)\)/g;
+        let links = [];
+        let m;
+        while ((m = markdownLinkRegex.exec(sourcesContent)) !== null) {
+            links.push({ title: m[1].trim(), url: m[2].trim() });
+        }
+
+        if (links.length === 0) {
+            const plainUrls = sourcesContent.match(/https?:\/\/[^\s\)\>]+/g) || [];
+            links = plainUrls.map(u => ({ title: u, url: u }));
+        }
+
+        const seenUrls = new Set();
+        const uniqueLinks = [];
+        links.forEach(l => {
+            const canon = cleanCanonicalUrl(l.url);
+            if (canon && !seenUrls.has(canon)) {
+                seenUrls.add(canon);
+                uniqueLinks.push(l);
+            }
+        });
+
+        const citedContent = cleanReportBody(mainContent);
+
+        let accordionHtml = `
+        <details class="sources-accordion">
+            <summary>
+                <div class="sources-summary-title">
+                    <i class="fa-solid fa-earth-americas" style="color:var(--accent-cyan)"></i>
+                    <span>🔍 NGUỒN THAM KHẢO & ĐỐI CHIẾU THỰC TẾ (${uniqueLinks.length} nguồn)</span>
+                </div>
+                <i class="fa-solid fa-chevron-down sources-arrow-icon"></i>
+            </summary>
+            <div class="sources-card-list">
+        `;
+
+        if (uniqueLinks.length > 0) {
+            uniqueLinks.forEach(item => {
+                const dClass = classifySourceDomainClient(item.url);
+
+                let badgeHtml = `<span class="source-domain-badge web-badge"><i class="fa-solid fa-globe"></i> Web</span>`;
+                if (dClass === "OFFICIAL_GOV") {
+                    badgeHtml = `<span class="source-domain-badge gov-badge"><i class="fa-solid fa-landmark"></i> Chính phủ</span>`;
+                } else if (dClass === "OFFICIAL_MEDIA") {
+                    badgeHtml = `<span class="source-domain-badge media-badge"><i class="fa-solid fa-newspaper"></i> Báo chí</span>`;
+                } else if (dClass === "SOCIAL_MEDIA") {
+                    badgeHtml = `<span class="source-domain-badge social-badge"><i class="fa-solid fa-share-nodes"></i> MXH</span>`;
+                }
+
+                accordionHtml += `
+                <a href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer" class="source-card-item">
+                    <div class="source-main-info">
+                        ${badgeHtml}
+                        <span class="source-title-text" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span>
+                    </div>
+                    <i class="fa-solid fa-arrow-up-right-from-square source-card-arrow"></i>
+                </a>`;
+            });
+        }
+
+        accordionHtml += `</div></details>`;
+        const timingHtml = timingMatch ? renderResponseTiming(timingMatch[1].trim()) : '';
+        return marked.parse(citedContent) + accordionHtml + timingHtml;
+    }
+
+    return marked.parse(cleanReportBody(contentWithoutStandaloneTiming)) + standaloneTimingHtml;
+}
+
+/* ==============================================================================
+   20. [VẤN ĐỀ 2 & 4] SEND() - STREAMING ENGINE VỚI ERROR BANNER + LIFECYCLE SYNC
+   ============================================================================== */
+async function send(forceSend = false) {
+    if (!currentUser) {
+        openAuthModal(() => { send(forceSend); });
+        return;
+    }
+
+    if (isGlobalAILocked || isGlobalAIRequestPending) {
+        showToast("Hệ thống đang xử lý một yêu cầu kiểm duyệt. Vui lòng chờ hoàn tất trước khi gửi yêu cầu mới.", "fa-solid fa-hourglass-half");
+        return;
+    }
+
+    const input = document.getElementById('userInput');
+    let prompt = deduplicateUrlsInText(input.value.trim());
+    const requestFiles = [...attachedFiles];
+    const requestUrls = [...attachedUrls];
+
+    const wordCount = prompt.split(/\s+/).filter(Boolean).length;
+    if (wordCount > currentLimits.max_prompt_words) {
+        alert(`Prompt vượt quá giới hạn ${currentLimits.max_prompt_words} từ!`);
+        return;
+    }
+
+    if (requestFiles.length > currentLimits.max_files) {
+        alert(`Số lượng file đính kèm vượt quá giới hạn ${currentLimits.max_files} tệp!`);
+        return;
+    }
+
+    if (!prompt && requestFiles.length === 0 && requestUrls.length === 0) return;
+
+    if (!reserveGlobalAIRequest()) {
+        showToast("Hệ thống đang xử lý một yêu cầu kiểm duyệt. Vui lòng chờ hoàn tất.", "fa-solid fa-hourglass-half");
+        return;
+    }
+
+    // KIỂM TRA ĐỐI SOÁT TRÙNG LẶP DỮ LIỆU
+    if (!forceSend) {
+        const dedupController = new AbortController();
+        const dedupTimeoutId = setTimeout(() => dedupController.abort(), 8000);
+        try {
+            const dedupRes = await fetch(`${window.location.origin}/api/check-dedup`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' },
+                body: JSON.stringify({ prompt: prompt, urls: requestUrls }),
+                signal: dedupController.signal
+            });
+            if (dedupRes.ok) {
+                const dedupData = await dedupRes.json();
+                if (dedupData.duplicate_found) {
+                    releaseGlobalAIRequestReservation();
+                    showDeduplicationModal(dedupData);
+                    return;
+                }
+            } else {
+                console.error("Không thể kiểm tra dữ liệu trùng lặp:", dedupRes.status);
+                showToast("Không kiểm tra được dữ liệu trùng lặp; yêu cầu vẫn sẽ được gửi.", "fa-solid fa-triangle-exclamation");
+            }
+        } catch (error) {
+            console.error("Không thể kiểm tra dữ liệu trùng lặp:", error);
+            showToast("Không kiểm tra được dữ liệu trùng lặp; yêu cầu vẫn sẽ được gửi.", "fa-solid fa-triangle-exclamation");
+        } finally {
+            clearTimeout(dedupTimeoutId);
+        }
+    }
+
+    // GÁN HOẶC KHỞI TẠO PHIÊN KIỂM DUYỆT ĐỘC LẬP
+    let currentSession = null;
+    if (activeSessionId) {
+        const activeSess = session_store[activeSessionId];
+        if (activeSess && !activeSess.isGenerating && !activeSess.reportId && !activeSess.messagesHtml) {
+            currentSession = activeSess;
+        }
+    }
+
+    if (!currentSession) {
+        currentSession = createNewChatSession(true);
+    }
+
+    const sessionTitle = generateSessionTitle(prompt || (requestFiles.length ? requestFiles[0].name : "Kiểm duyệt tệp tin"));
+    currentSession.title = sessionTitle;
+    renderChatSessionsTabs();
+
+    showDemo();
+
+    const clientRequestId = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
+    const clientReportId = `fact_${Date.now()}_${clientRequestId}`;
+    currentSession.isGenerating = true;
+    currentSession.status = "PROCESSING";
+    currentSession.taskStatus = "PROCESSING";
+    currentSession.waitingLabel = "Đang xử lý yêu cầu kiểm duyệt...";
+    currentSession.reportId = clientReportId;
+    currentSession.requestGeneration += 1;
+    currentSession.abortController = new AbortController();
+    currentSession.streamBuffer = "";
+    currentSession.fullMarkdownText = "";
+    currentSession.historySnapshotRendered = false;
+    updateChatGeneratingUI(true);
+    renderChatSessionsTabs();
+
+    let ownsReportDetail = false;
+    try {
+        ownsReportDetail = await acquireReportDetailOwnership(clientReportId, `session:${currentSession.id}`);
+    } catch (error) {
+        console.error("[REPORT DETAIL LOCK] Không thể xác nhận quyền sở hữu báo cáo:", error);
+        showToast("Không thể khởi tạo phiên kiểm duyệt. Vui lòng thử lại.", "fa-solid fa-triangle-exclamation");
+    }
+    if (!ownsReportDetail) {
+        releaseGlobalAIRequestReservation();
+        currentSession.isGenerating = false;
+        currentSession.status = "IDLE";
+        currentSession.taskStatus = "";
+        currentSession.reportId = null;
+        currentSession.abortController = null;
+        syncActiveSessionGeneratingUI();
+        renderChatSessionsTabs();
+        return;
+    }
+    activeWorkspaceReportId = clientReportId;
+
+    const requestLockToken = applyGlobalAILock(currentSession.id);
+    releaseGlobalAIRequestReservation();
+    renderChatSessionsTabs();
+
+    activeTaskPayloads[clientReportId] = {
+        id: clientReportId,
+        prompt: prompt,
+        urls: [...requestUrls],
+        files: [...requestFiles],
+        reused_media: [],
+        ocr_text: "",
+        user_display: prompt || (requestFiles.length ? requestFiles[0].name : "Kiểm duyệt dữ liệu")
+    };
+
+    const messagesBox = document.getElementById('messagesContainer');
+    messagesBox.removeAttribute('data-loaded-id');
+    const chatScrollContainer = document.getElementById('chatBox');
+
+    const userMsg = document.createElement('div');
+    userMsg.className = 'message user-msg';
+    userMsg.id = `user-msg-${clientReportId}`;
+
+    let mediaHtml = '<div class="user-preview-container">';
+    const imgFiles = requestFiles.filter(f => f.type.startsWith('image/'));
+    const videoFiles = requestFiles.filter(f => f.type.startsWith('video/'));
+    const audioFiles = requestFiles.filter(f => f.type.startsWith('audio/'));
+    const docFiles = requestFiles.filter(f => !f.type.startsWith('image/') && !f.type.startsWith('video/') && !f.type.startsWith('audio/'));
+
+    if (imgFiles.length > 0) {
+        imgFiles.forEach(f => {
+            mediaHtml += `
+                <div class="user-media-item-wrapper">
+                    <img src="${f.previewUrl}" class="user-media-item" onclick="openMediaLightbox('${f.previewUrl}', 'image')" alt="Ảnh" />
+                </div>`;
+        });
+    }
+    if (videoFiles.length > 0) {
+        videoFiles.forEach(f => { mediaHtml += `<video src="${f.previewUrl}" controls class="user-video-item"></video>`; });
+    }
+    if (audioFiles.length > 0) {
+        audioFiles.forEach(f => {
+            mediaHtml += `<div style="padding:6px; background:var(--bg-surface); border:1px solid var(--border); border-radius:8px;">
+                <div style="font-size:0.72rem; color:var(--text-secondary); font-weight:600; margin-bottom:4px;">
+                    <i class="fa-solid fa-microphone-lines"></i> ${escapeHtml(f.name)}
+                </div>
+                <audio controls src="${f.previewUrl}" style="width:100%; height:32px;"></audio>
+            </div>`;
+        });
+    }
+    if (docFiles.length > 0) {
+        mediaHtml += `<div style="display:flex; flex-wrap:wrap; gap:6px;">`;
+        docFiles.forEach(f => { mediaHtml += `<div style="background:rgba(255,255,255,0.12); padding:5px 8px; border-radius:6px; font-size:0.76rem;"><i class="fa-solid fa-file"></i> ${escapeHtml(f.name)}</div>`; });
+        mediaHtml += `</div>`;
+    }
+    mediaHtml += '</div>';
+
+    const userContentHtml = `
+    <div class="user-bubble-wrapper" id="user-bubble-wrapper-${clientReportId}">
+        ${mediaHtml}
+        <div class="user-msg-text" id="user-text-${clientReportId}">
+            ${renderUserPromptWithPills(prompt, requestUrls)}
+        </div>
+        <div class="user-msg-footer" id="user-footer-${clientReportId}">
+            <button type="button" class="user-edit-btn" onclick="startEditUserPrompt('${clientReportId}')" title="Chỉnh sửa câu hỏi này">
+                <i class="fa-solid fa-pen"></i> <span>Sửa</span>
+            </button>
+        </div>
+        <div class="user-edit-form" id="user-edit-form-${clientReportId}" style="display:none;">
+            <textarea class="user-edit-textarea" id="user-edit-input-${clientReportId}" placeholder="Chỉnh sửa câu hỏi..." oninput="autoResizeTextarea(this)"></textarea>
+            <div class="user-edit-actions">
+                <button type="button" class="user-edit-btn-cancel" onclick="cancelEditUserPrompt('${clientReportId}')">Hủy</button>
+                <button type="button" class="user-edit-btn-submit" onclick="submitEditUserPrompt('${clientReportId}')">
+                    <i class="fa-solid fa-paper-plane"></i> <span>Lưu & Gửi</span>
+                </button>
+            </div>
+        </div>
+    </div>`;
+
+    userMsg.innerHTML = `<div class="bubble">${userContentHtml}</div>`;
+    messagesBox.appendChild(userMsg);
+
+    const now = new Date();
+    const timeStr = now.getFullYear() + '-' +
+        String(now.getMonth() + 1).padStart(2, '0') + '-' +
+        String(now.getDate()).padStart(2, '0') + ' ' +
+        String(now.getHours()).padStart(2, '0') + ':' +
+        String(now.getMinutes()).padStart(2, '0') + ':' +
+        String(now.getSeconds()).padStart(2, '0');
+
+    const initialLog = {
+        id: clientReportId,
+        timestamp: timeStr,
+        status: "PROCESSING",
+        query: prompt || "Kiểm duyệt dữ liệu",
+        query_input: prompt || "Kiểm duyệt dữ liệu",
+        raw_prompt: prompt,
+        urls: [...requestUrls],
+        media: [],
+        sources_verified: [],
+        report_summary: "⏳ Đang xử lý đối soát thực tế và phân tích kỹ thuật số..."
+    };
+    cachedHistoryData.unshift(initialLog);
+    performClientSearchHistory(document.getElementById('historySearchInput')?.value.trim() || "");
+
+    const formData = new FormData();
+    formData.append('report_id', clientReportId);
+    formData.append('prompt', prompt);
+    formData.append('urls', JSON.stringify(requestUrls));
+    formData.append('reused_media', JSON.stringify([]));
+    requestFiles.forEach(f => formData.append('files', f));
+
+    input.value = '';
+    attachedFiles = [];
+    attachedUrls = [];
+    renderPreviews();
+
+    const botMsg = document.createElement('div');
+    botMsg.className = 'message bot-msg';
+    botMsg.id = `bot-msg-${clientReportId}`;
+    const botBubble = document.createElement('div');
+    botBubble.className = 'bubble markdown-body';
+    botBubble.id = `bot-bubble-${clientReportId}`;
+    botBubble.innerHTML = renderSessionWaitingState(currentSession);
+    botMsg.appendChild(botBubble);
+    messagesBox.appendChild(botMsg);
+    chatScrollContainer.scrollTop = chatScrollContainer.scrollHeight;
+
+    let assignedReportId = clientReportId;
+    const targetSessionRef = currentSession;
+    const requestGeneration = targetSessionRef.requestGeneration;
+
+    // TIẾN TRÌNH STREAMING ÂM THẦM CHẠY NGẦM 100% ĐỘC LẬP
+    (async () => {
+        let hadError = false;
+        let wasStopped = false;
+        const stopStatusPolling = startTaskStatusPolling(
+            clientReportId,
+            targetSessionRef,
+            requestGeneration
+        );
+        const streamRenderer = createStreamRenderScheduler(() => {
+            const liveBubble = document.getElementById(`bot-bubble-${clientReportId}`);
+            if (liveBubble && activeSessionId === targetSessionRef.id) {
+                const shouldFollowOutput = isChatNearBottom(chatScrollContainer);
+                liveBubble.innerHTML = formatSearchSources(targetSessionRef.streamBuffer) + '<span class="typing-cursor"></span>';
+                if (shouldFollowOutput) chatScrollContainer.scrollTop = chatScrollContainer.scrollHeight;
+            }
+        });
+        try {
+            const res = await fetch(`${window.location.origin}/api/chat`, {
+                method: 'POST',
+                headers: { 'ngrok-skip-browser-warning': 'true' },
+                body: formData,
+                signal: targetSessionRef.abortController.signal
+            });
+
+            if (!res.ok) {
+                hadError = true;
+                targetSessionRef.status = "ERROR";
+                const errData = await res.json().catch(() => ({}));
+                let errBanner = "";
+
+                if (res.status === 429) {
+                    errBanner = errData.message || "⚠️ Quá nhiều yêu cầu. Vui lòng thử lại sau!";
+                } else if (errData.code === "API_KEYS_REQUIRED" || (errData.message && errData.message.includes("Cài đặt trước khi sử dụng"))) {
+                    showToast("Vui lòng nhập đầy đủ API Key cá nhân trong Cài đặt!", "fa-solid fa-key");
+                    openSettings();
+                    switchTab('tab-general', document.getElementById('tabBtnGeneral'));
+                    errBanner = API_KEYS_REQUIRED_MSG;
+                } else {
+                    errBanner = friendlyApiErrorMessage(errData, res.status);
+                }
+
+                targetSessionRef.fullMarkdownText = errBanner;
+                const histItem = cachedHistoryData.find(h => h.id === assignedReportId);
+                if (histItem) {
+                    histItem.status = "ERROR";
+                    histItem.report_summary = errBanner;
+                }
+
+                const errorBannerHTML = `
+                    <div style="border:1.5px solid #ef4444; background:rgba(239,68,68,0.08); border-radius:12px; padding:16px 18px; margin:8px 0; display:flex; flex-direction:column; gap:12px;">
+                        <div style="display:flex; align-items:flex-start; gap:10px;">
+                            <i class="fa-solid fa-circle-exclamation" style="color:#ef4444; font-size:1.3rem; flex-shrink:0; margin-top:2px;"></i>
+                            <div style="flex:1;">
+                                <div style="font-weight:800; color:#ef4444; margin-bottom:4px; font-size:0.95rem;">⚠️ ĐÃ XẢY RA SỰ CỐ</div>
+                                <div style="font-size:0.88rem; color:var(--text-primary); line-height:1.55;">${escapeHtml(errBanner)}</div>
+                            </div>
+                        </div>
+                        <div style="display:flex; justify-content:flex-end; gap:8px;">
+                            <button type="button" class="send-btn" style="font-size:0.82rem; padding:7px 16px;" onclick="handleRegenerate('${clientReportId}')">
+                                <i class="fa-solid fa-arrows-rotate"></i> <span>Thử lại ngay</span>
+                            </button>
+                        </div>
+                    </div>
+                `;
+
+                botBubble.innerHTML = errorBannerHTML;
+                return;
+            }
+
+            const returnedReportId = res.headers.get("X-Report-Id");
+            if (returnedReportId) assignedReportId = returnedReportId;
+
+            targetSessionRef.reader = res.body.getReader();
+            const decoder = new TextDecoder();
+
+            while (true) {
+                const { done, value } = await targetSessionRef.reader.read();
+                if (done) break;
+                const chunk = decoder.decode(value, { stream: true });
+                if (!targetSessionRef.historySnapshotRendered) {
+                    targetSessionRef.streamBuffer += chunk;
+                    targetSessionRef.fullMarkdownText += chunk;
+                }
+
+                if (!targetSessionRef.historySnapshotRendered && activeSessionId === targetSessionRef.id) {
+                    streamRenderer.schedule();
+                }
+            }
+
+            const finalChunk = decoder.decode();
+            if (finalChunk && !targetSessionRef.historySnapshotRendered) {
+                targetSessionRef.streamBuffer += finalChunk;
+                targetSessionRef.fullMarkdownText += finalChunk;
+            }
+
+            if (!targetSessionRef.historySnapshotRendered && !targetSessionRef.fullMarkdownText.trim()) {
+                throw new Error("EMPTY_AI_RESPONSE");
+            }
+
+            if (!targetSessionRef.historySnapshotRendered) targetSessionRef.status = "COMPLETED";
+            showToast(`✅ Đã hoàn thành kiểm duyệt: ${sessionTitle}`, "fa-solid fa-circle-check");
+        } catch(e) {
+            let errMsg = "";
+            if (targetSessionRef.historySnapshotRendered) {
+                wasStopped = false;
+                hadError = false;
+            } else if (e.name === 'AbortError') {
+                wasStopped = true;
+                targetSessionRef.status = "STOPPED";
+                // [VẤN ĐỀ 4] Đánh dấu log trong cachedHistoryData là STOPPED
+                const histItem = cachedHistoryData.find(h => h.id === assignedReportId);
+                if (histItem) {
+                    histItem.status = "STOPPED";
+                    histItem.report_summary = "🛑 Đã dừng bởi người dùng (một phần báo cáo đã được tạo).";
+                }
+                showToast("Đã dừng phiên kiểm duyệt theo yêu cầu!", "fa-solid fa-hand");
+            } else {
+                hadError = true;
+                targetSessionRef.status = "ERROR";
+                errMsg = (e.message && e.message.includes("429"))
+                    ? "⚠️ Hệ thống đang quá tải lượt truy cập API. Vui lòng thử lại sau ít phút!"
+                    : e.message === "EMPTY_AI_RESPONSE"
+                        ? "⚠️ Hệ thống đã kết thúc xử lý nhưng chưa nhận được nội dung phản hồi. Vui lòng thử lại."
+                        : "⚠️ Đã xảy ra lỗi trong quá trình kết nối AI. Vui lòng thử lại sau.";
+                targetSessionRef.fullMarkdownText += `\n\n${errMsg}`;
+                const histItem = cachedHistoryData.find(h => h.id === assignedReportId);
+                if (histItem) {
+                    histItem.status = "ERROR";
+                    histItem.report_summary = errMsg;
+                }
+            }
+
+            if (wasStopped) {
+                // [VẤN ĐỀ 4] Hiển thị partial + nhãn STOPPED
+                const partialHtml = formatSearchSources(targetSessionRef.streamBuffer || "*(Chưa có nội dung nào được tạo)*");
+                botBubble.innerHTML = partialHtml + `
+                    <div style="border:1.5px solid #94a3b8; background:rgba(148,163,184,0.08); border-radius:12px; padding:14px 18px; margin:12px 0; display:flex; align-items:center; gap:10px;">
+                        <i class="fa-solid fa-hand" style="color:#cbd5e1; font-size:1.2rem;"></i>
+                        <div style="font-size:0.88rem; color:var(--text-primary);">
+                            <strong style="color:#cbd5e1;">🛑 ĐÃ DỪNG TẠO</strong> — Bạn đã dừng phiên kiểm duyệt này theo yêu cầu.
+                        </div>
+                    </div>
+                `;
+            } else if (hadError) {
+                const catchErrorBanner = `
+                    <div style="border:1.5px solid #ef4444; background:rgba(239,68,68,0.08); border-radius:12px; padding:16px 18px; margin:8px 0; display:flex; flex-direction:column; gap:12px;">
+                        <div style="display:flex; align-items:flex-start; gap:10px;">
+                            <i class="fa-solid fa-circle-exclamation" style="color:#ef4444; font-size:1.3rem; flex-shrink:0; margin-top:2px;"></i>
+                            <div style="flex:1;">
+                                <div style="font-weight:800; color:#ef4444; margin-bottom:4px; font-size:0.95rem;">⚠️ ĐÃ XẢY RA SỰ CỐ</div>
+                                <div style="font-size:0.88rem; color:var(--text-primary); line-height:1.55;">${escapeHtml(errMsg)}</div>
+                            </div>
+                        </div>
+                        <div style="display:flex; justify-content:flex-end; gap:8px;">
+                            <button type="button" class="send-btn" style="font-size:0.82rem; padding:7px 16px;" onclick="handleRegenerate('${clientReportId}')">
+                                <i class="fa-solid fa-arrows-rotate"></i> <span>Thử lại ngay</span>
+                            </button>
+                        </div>
+                    </div>
+                `;
+                botBubble.innerHTML = catchErrorBanner;
+            }
+        } finally {
+            streamRenderer.cancel();
+            stopStatusPolling();
+            targetSessionRef.isGenerating = false;
+            targetSessionRef.reader = null;
+
+            if (targetSessionRef.lockToken === requestLockToken) {
+                targetSessionRef.lockToken = null;
+            }
+            releaseGlobalAILock(requestLockToken);
+
+            renderChatSessionsTabs();
+            await fetchHistoryData(true);
+            const historySynced = await refreshSessionReportFromHistory(
+                targetSessionRef.id,
+                assignedReportId,
+                requestGeneration
+            );
+
+            if (!historySynced) {
+                if (!hadError && !wasStopped) {
+                    const feedbackBarHtml = renderFeedbackBarHTML(assignedReportId, 0, 0, [], targetSessionRef.fullMarkdownText, false, false);
+                    const finalHtml = formatSearchSources(targetSessionRef.fullMarkdownText) + feedbackBarHtml;
+
+                    botBubble.innerHTML = finalHtml;
+                    if (activeSessionId === targetSessionRef.id) {
+                        if (window.renderMathInElement) {
+                            renderMathInElement(botBubble, {
+                                delimiters: [{left: '$$', right: '$$', display: true}, {left: '$', right: '$', display: false}],
+                                throwOnError: false
+                            });
+                        }
+                    }
+                } else if (wasStopped) {
+                    // [VẤN ĐỀ 4] Với STOPPED: Vẫn hiển thị nút regenerate để user có thể tiếp tục
+                    const stoppedFooterHtml = `
+                        <div class="feedback-action-bar" id="feedback-bar-${assignedReportId}">
+                            <button type="button" class="action-icon-btn btn-regenerate" onclick="handleRegenerate('${assignedReportId}')" data-tooltip="Tạo lại báo cáo từ đầu" aria-label="Tạo lại">
+                                <i class="fa-solid fa-arrows-rotate motion-spin-hover"></i>
+                            </button>
+                            <button type="button" class="action-icon-btn btn-ai-assistant" onclick="toggleFollowupDrawer('${assignedReportId}', false)" data-tooltip="Hỏi đáp sâu cùng Trợ lý AI" aria-label="Hỏi đáp Trợ lý AI">
+                                <i class="fa-solid fa-wand-magic-sparkles motion-pulse"></i>
+                            </button>
+                        </div>
+                        <div class="comments-drawer" id="comments-drawer-${assignedReportId}"></div>
+                        <div class="followup-drawer" id="followup-drawer-${assignedReportId}">
+                            <div class="followup-header">
+                                <span><i class="fa-solid fa-robot" style="color:var(--accent-indigo);"></i> Trợ Lý AI Giải Đáp Báo Cáo</span>
+                                <button type="button" onclick="toggleFollowupDrawer('${assignedReportId}', false)" style="background:none; border:none; color:var(--text-secondary); cursor:pointer; font-size:1rem; width:36px; height:36px; display:flex; align-items:center; justify-content:center;"><i class="fa-solid fa-xmark"></i></button>
+                            </div>
+                            <div class="quick-chips-box">
+                                <button type="button" class="quick-chip" onclick="askFollowupQuestion('${assignedReportId}', 'Tại sao hệ thống lại đưa ra kết luận này?', false)"><i class="fa-solid fa-circle-question"></i> <span>Cơ sở kết luận?</span></button>
+                            </div>
+                            <div class="followup-chat-box" id="followup-chat-box-${assignedReportId}">
+                                <div class="followup-msg-ai">Xin chào! Tôi có thể giúp bạn làm rõ các phát hiện kỹ thuật trong báo cáo này.</div>
+                            </div>
+                            <div class="comment-input-row" style="margin-top:8px;">
+                                <input type="text" class="comment-input" id="followup-input-${assignedReportId}" placeholder="Hỏi thêm về báo cáo này..." onkeydown="if(event.key==='Enter') askFollowupCustom('${assignedReportId}', false)">
+                                <button type="button" class="comment-send-btn" id="followup-send-btn-${assignedReportId}" onclick="askFollowupCustom('${assignedReportId}', false)"><i class="fa-solid fa-arrow-up"></i> <span>Hỏi</span></button>
+                                <button type="button" class="stop-btn" id="followup-stop-btn-${assignedReportId}" style="display:none; padding:6px 14px; min-height:36px; border-radius:6px;" onclick="stopFollowupGeneration('${assignedReportId}', false)"><i class="fa-solid fa-square"></i> <span>Dừng</span></button>
+                            </div>
+                        </div>
+                    `;
+                    botBubble.innerHTML += stoppedFooterHtml;
+                }
+
+                persistSessionBubble(targetSessionRef, `bot-bubble-${clientReportId}`, botBubble);
+            }
+        }
+    })();
+}
+
+/* ==============================================================================
+   21. [VẤN ĐỀ 4] STOP GENERATION HANDLER - ĐỒNG BỘ VỚI BACKEND
+   ============================================================================== */
+async function stopChatGeneration() {
+    const currentSession = activeSessionId ? session_store[activeSessionId] : null;
+    const reportId = currentSession ? currentSession.reportId : null;
+
+    if (currentSession && currentSession.abortController) {
+        try {
+            currentSession.abortController.abort();
+        } catch(e) {}
+        currentSession.abortController = null;
+        currentSession.isGenerating = false;
+        currentSession.status = "STOPPED";
+        currentSession.reader = null;
+    }
+
+    // [VẤN ĐỀ 4] Cập nhật cachedHistoryData ngay lập tức để UI không bị treo spinner
+    if (reportId) {
+        const histItem = cachedHistoryData.find(h => h.id === reportId);
+        if (histItem) {
+            histItem.status = "STOPPED";
+            histItem.report_summary = "🛑 Đã dừng bởi người dùng (một phần báo cáo đã được tạo).";
+        }
+
+        // Gửi request thông báo hủy lên server để backend đánh dấu STOPPED trong SQLite
+        try {
+            await fetch(`${window.location.origin}/api/tasks/${encodeURIComponent(reportId)}/cancel`, {
+                method: 'POST',
+                headers: { 'ngrok-skip-browser-warning': 'true' }
+            });
+            console.log(`[STOP] Đã gửi yêu cầu dừng task ${reportId} lên server.`);
+        } catch(err) {
+            console.warn("[STOP] Không thể gửi yêu cầu dừng lên server:", err);
+        }
+    }
+
+    // [VẤN ĐỀ 4] Giải phóng Global Lock + khôi phục nút "Kiểm Duyệt" tức thì
+    if (currentSession?.lockToken) {
+        releaseGlobalAILock(currentSession.lockToken);
+        currentSession.lockToken = null;
+    }
+    renderChatSessionsTabs();
+
+    // Refresh lại lịch sử để đồng bộ status từ DB
+    try {
+        await fetchHistoryData(true);
+    } catch(e) {}
+
+    showToast("Đã dừng phiên kiểm duyệt hiện tại!", "fa-solid fa-hand");
+}
+
+/* ==============================================================================
+   22. DEDUPLICATION MODAL
+   ============================================================================== */
+function showDeduplicationModal(dedupData) {
+    pendingDedupMatch = dedupData.cached_report;
+    const percent = Math.round((dedupData.similarity || 1.0) * 100);
+    document.getElementById('dedupPercentBadge').textContent = `${percent}%`;
+    document.getElementById('dedupReasonText').textContent = dedupData.reason || "Trùng khớp ngữ nghĩa với bài kiểm duyệt đã lưu!";
+    document.getElementById('dedupTime').textContent = dedupData.cached_report.timestamp || "--";
+    document.getElementById('dedupMetrics').innerHTML = `<span style="color:#10b981"><i class="fa-solid fa-check"></i> Đã thẩm định hoàn tất</span>`;
+    document.getElementById('dedupQuery').textContent = dedupData.cached_report.query || "--";
+    document.getElementById('dedupSummary').textContent = (dedupData.cached_report.report_summary || "--").substring(0, 150) + "...";
+    document.getElementById('dedupModal').style.display = 'flex';
+}
+
+function closeDedupModal() {
+    document.getElementById('dedupModal').style.display = 'none';
+    syncActiveSessionGeneratingUI();
+}
+
+function proceedViewOldResult() {
+    closeDedupModal();
+    if (pendingDedupMatch && pendingDedupMatch.id) {
+        openReportById(pendingDedupMatch.id);
+    }
+    pendingDedupMatch = null;
+}
+
+function proceedForceSend() {
+    closeDedupModal();
+    pendingDedupMatch = null;
+    send(true);
+}
+
+async function openReportById(reportId) {
+    try {
+        const res = await fetch(`${window.location.origin}/api/history/${encodeURIComponent(reportId)}`, {
+            headers: { 'ngrok-skip-browser-warning': 'true', 'Cache-Control': 'no-cache' }
+        });
+        if (res.ok) {
+            const item = await res.json();
+            isForumModalDetail = false;
+            openReportDetailModalWithItem(item);
+        } else {
+            showToast("Không tìm thấy dữ liệu bài báo cáo!", "fa-solid fa-circle-exclamation");
+        }
+    } catch(e) {
+        showToast("Lỗi kết nối khi tải báo cáo!", "fa-solid fa-circle-exclamation");
+    }
+}
+
+/* ==============================================================================
+   23. EDIT USER PROMPT + [VẤN ĐỀ 2] REGENERATE WITH STATE RESET
+   ============================================================================== */
+function startEditUserPrompt(reportId) {
+    let payload = activeTaskPayloads[reportId];
+    if (!payload) {
+        const item = cachedHistoryData.find(h => h.id === reportId);
+        if (item) registerTaskPayloadFromHistoryItem(item);
+        payload = activeTaskPayloads[reportId] || {};
+    }
+    const textEl = document.getElementById(`user-text-${reportId}`);
+    const formEl = document.getElementById(`user-edit-form-${reportId}`);
+    const inputEl = document.getElementById(`user-edit-input-${reportId}`);
+    const footerEl = document.getElementById(`user-footer-${reportId}`);
+
+    if (!formEl || !inputEl) return;
+
+    const hasStructuredInput = Boolean(
+        (Array.isArray(payload.urls) && payload.urls.length) ||
+        (Array.isArray(payload.files) && payload.files.length) ||
+        (Array.isArray(payload.reused_media) && payload.reused_media.length)
+    );
+    let currentPrompt = "";
+    if (payload.prompt !== undefined && payload.prompt !== null) {
+        currentPrompt = payload.prompt;
+    } else if (!hasStructuredInput && textEl) {
+        currentPrompt = textEl.innerText.trim();
+    }
+
+    inputEl.value = deduplicateUrlsInText(currentPrompt);
+    if (textEl) textEl.style.display = 'none';
+    if (footerEl) footerEl.style.display = 'none';
+    formEl.style.display = 'flex';
+
+    autoResizeTextarea(inputEl);
+    inputEl.focus();
+}
+
+function cancelEditUserPrompt(reportId) {
+    const textEl = document.getElementById(`user-text-${reportId}`);
+    const formEl = document.getElementById(`user-edit-form-${reportId}`);
+    const footerEl = document.getElementById(`user-footer-${reportId}`);
+    if (textEl) textEl.style.display = 'block';
+    if (footerEl) footerEl.style.display = 'flex';
+    if (formEl) formEl.style.display = 'none';
+}
+
+async function submitEditUserPrompt(reportId) {
+    if (isGlobalAILocked || isGlobalAIRequestPending) {
+        showToast("⚠️ Hệ thống đang xử lý 1 yêu cầu khác. Vui lòng chờ hoàn tất trước khi lưu và tạo lại!", "fa-solid fa-hourglass-half");
+        return;
+    }
+
+    const textEl = document.getElementById(`user-text-${reportId}`);
+    const formEl = document.getElementById(`user-edit-form-${reportId}`);
+    const inputEl = document.getElementById(`user-edit-input-${reportId}`);
+    const footerEl = document.getElementById(`user-footer-${reportId}`);
+
+    if (!inputEl) return;
+    if (!activeTaskPayloads[reportId]) {
+        const item = cachedHistoryData.find(h => h.id === reportId);
+        if (item) registerTaskPayloadFromHistoryItem(item);
+    }
+    const payload = activeTaskPayloads[reportId] || {};
+    const newPrompt = deduplicateUrlsInText(inputEl.value.trim());
+    const hasStructuredInput = Boolean(
+        (Array.isArray(payload.urls) && payload.urls.length) ||
+        (Array.isArray(payload.files) && payload.files.length) ||
+        (Array.isArray(payload.reused_media) && payload.reused_media.length)
+    );
+    if (!newPrompt && !hasStructuredInput) {
+        alert("Nội dung câu hỏi không được để trống!");
+        return;
+    }
+
+    if (textEl) {
+        textEl.innerHTML = renderUserPromptWithPills(newPrompt, payload.urls || []);
+        textEl.style.display = 'block';
+    }
+    if (footerEl) footerEl.style.display = 'flex';
+    if (formEl) formEl.style.display = 'none';
+
+    if (activeTaskPayloads[reportId]) {
+        activeTaskPayloads[reportId].prompt = newPrompt;
+        activeTaskPayloads[reportId].user_display =
+            newPrompt || (payload.urls || []).join(" ");
+    }
+
+    showToast("Đang phân tích lại theo câu hỏi mới...", "fa-solid fa-arrows-rotate");
+    await handleRegenerate(reportId);
+}
+
+/**
+ * [VẤN ĐỀ 2] REGENERATE với đầy đủ State Reset:
+ * - Xóa sạch nội dung cũ trong botBubble.
+ * - Chèn spinner chờ live kèm typing cursor.
+ * - Cập nhật item.status = 'PROCESSING' trong cachedHistoryData.
+ * - Xóa buffer cũ trong session_store[sessionId].
+ * - Khi hoàn thành: cập nhật đúng status COMPLETED / ERROR / STOPPED.
+ */
+async function handleRegenerate(reportId) {
+    if (!currentUser) {
+        openAuthModal();
+        return;
+    }
+
+    if (isGlobalAILocked || isGlobalAIRequestPending) {
+        showToast("⚠️ Hệ thống đang xử lý 1 yêu cầu khác. Vui lòng chờ hoàn tất!", "fa-solid fa-hourglass-half");
+        return;
+    }
+
+    let payload = activeTaskPayloads[reportId];
+    if (!payload) {
+        const item = cachedHistoryData.find(h => h.id === reportId) || cachedForumData.find(f => f.id === reportId);
+        if (item) {
+            registerTaskPayloadFromHistoryItem(item);
+            payload = activeTaskPayloads[reportId];
+        }
+    }
+
+    if (!payload) {
+        showToast("Không tìm thấy dữ liệu gốc để tạo lại báo cáo này.", "fa-solid fa-triangle-exclamation");
+        return;
+    }
+
+    if (!reserveGlobalAIRequest()) {
+        showToast("Hệ thống đang xử lý một yêu cầu kiểm duyệt khác. Vui lòng chờ hoàn tất trước khi tạo lại.", "fa-solid fa-hourglass-half");
+        return;
+    }
+
+    let currentSession = chatSessions.find(session => session.reportId === reportId) || null;
+    let createdSessionForRegeneration = false;
+    if (!currentSession) {
+        currentSession = activeSessionId ? session_store[activeSessionId] : null;
+        if (currentSession && currentSession.reportId && currentSession.reportId !== reportId) {
+            const messagesBox = document.getElementById('messagesContainer');
+            const sessionTitle = generateSessionTitle(payload.prompt || "Tạo lại báo cáo");
+            currentSession = createNewChatSession(false, `Tạo lại: ${sessionTitle}`);
+            createdSessionForRegeneration = true;
+            currentSession.messagesHtml = messagesBox ? messagesBox.innerHTML : "";
+            currentSession.reportId = reportId;
+        } else if (!currentSession) {
+            currentSession = createNewChatSession(false, "Tạo lại báo cáo");
+            createdSessionForRegeneration = true;
+            currentSession.reportId = reportId;
+        }
+    }
+    let ownsReportDetail = false;
+    try {
+        ownsReportDetail = await acquireReportDetailOwnership(reportId, `session:${currentSession.id}`);
+    } catch (error) {
+        console.error("[REPORT DETAIL LOCK] Không thể xác nhận quyền sở hữu báo cáo để tạo lại:", error);
+    }
+    if (!ownsReportDetail) {
+        releaseGlobalAIRequestReservation();
+        if (createdSessionForRegeneration) {
+            chatSessions = chatSessions.filter(session => session.id !== currentSession.id);
+            delete session_store[currentSession.id];
+            renderChatSessionsTabs();
+        }
+        return;
+    }
+    currentSession.requestGeneration += 1;
+    if (activeSessionId !== currentSession.id) {
+        switchChatSession(currentSession.id);
+    }
+
+    const botBubble = document.getElementById(`bot-bubble-${reportId}`);
+    if (!botBubble) {
+        releaseReportDetailOwnership(reportId, `session:${currentSession.id}`);
+        releaseGlobalAIRequestReservation();
+        showToast("Không tìm thấy vùng hiển thị báo cáo để tạo lại.", "fa-solid fa-triangle-exclamation");
+        return;
+    }
+
+    // [VẤN ĐỀ 2] STATE RESET: Xóa sạch nội dung cũ, chèn spinner chờ live
+    currentSession.reportId = reportId;
+    currentSession.streamBuffer = "";
+    currentSession.fullMarkdownText = "";
+    currentSession.historySnapshotRendered = false;
+    currentSession.taskStatus = "";
+    currentSession.waitingLabel = "Đang bắt buộc tra cứu DuckDuckGo và tạo lại báo cáo kiểm duyệt...";
+    currentSession.isGenerating = true;
+    currentSession.status = "PROCESSING";
+    botBubble.innerHTML = renderSessionWaitingState(currentSession);
+
+    // [VẤN ĐỀ 2] Cập nhật cachedHistoryData status = PROCESSING
+    const histItem = cachedHistoryData.find(h => h.id === reportId);
+    if (histItem) {
+        histItem.status = "PROCESSING";
+        histItem.report_summary = "⏳ Đang tạo lại báo cáo kiểm duyệt...";
+        histItem.full_report = "";  // Xóa nội dung cũ
+        histItem.ai_analysis = "";
+    }
+
+    // [VẤN ĐỀ 2] Xóa buffer cũ trong session_store
+    currentSession.abortController = new AbortController();
+    const requestGeneration = currentSession.requestGeneration;
+
+    // [VẤN ĐỀ 2] Áp dụng Global Lock cho regenerate
+    const requestLockToken = applyGlobalAILock(currentSession.id);
+    releaseGlobalAIRequestReservation();
+    renderChatSessionsTabs();
+    notifyReportDetailChanged(reportId);
+
+    const cleanPrompt = deduplicateUrlsInText(payload?.prompt || "");
+    const cleanUrls = [];
+    const seen = new Set();
+    (payload?.urls || []).forEach(u => {
+        const canon = cleanCanonicalUrl(u);
+        if (canon && !seen.has(canon)) {
+            seen.add(canon);
+            cleanUrls.push(u.trim());
+        }
+    });
+
+    const formData = new FormData();
+    formData.append('report_id', reportId);
+    formData.append('force_duckduckgo', 'true');
+    formData.append('prompt', cleanPrompt);
+    formData.append('urls', JSON.stringify(cleanUrls));
+    formData.append('reused_media', JSON.stringify(payload?.reused_media || []));
+    if (payload?.files && payload.files.length > 0) {
+        payload.files.forEach(f => formData.append('files', f));
+    }
+
+    let fullMarkdownText = "";
+    let regenError = false;
+    let regenStopped = false;
+    const stopStatusPolling = startTaskStatusPolling(
+        reportId,
+        currentSession,
+        requestGeneration
+    );
+    const regenRenderer = createStreamRenderScheduler(() => {
+        if (activeSessionId === currentSession.id) {
+            const chatScrollContainer = document.getElementById('chatBox');
+            const shouldFollowOutput = chatScrollContainer && isChatNearBottom(chatScrollContainer);
+            botBubble.innerHTML = formatSearchSources(currentSession.streamBuffer) + '<span class="typing-cursor"></span>';
+            if (shouldFollowOutput) chatScrollContainer.scrollTop = chatScrollContainer.scrollHeight;
+        }
+    });
+
+    try {
+        const res = await fetch(`${window.location.origin}/api/chat`, {
+            method: 'POST',
+            headers: { 'ngrok-skip-browser-warning': 'true' },
+            body: formData,
+            signal: currentSession.abortController.signal
+        });
+
+        if (!res.ok) {
+            regenError = true;
+            const errData = await res.json().catch(() => ({}));
+            let errBanner = "";
+            if (errData.code === "API_KEYS_REQUIRED" || (errData.message && errData.message.includes("Cài đặt trước khi sử dụng"))) {
+                showToast("Vui lòng nhập đầy đủ API Key cá nhân trong Cài đặt!", "fa-solid fa-key");
+                openSettings();
+                switchTab('tab-general', document.getElementById('tabBtnGeneral'));
+                errBanner = API_KEYS_REQUIRED_MSG;
+            } else {
+                errBanner = friendlyApiErrorMessage(errData, res.status);
+            }
+            botBubble.innerHTML = `
+                <div style="border:1.5px solid #ef4444; background:rgba(239,68,68,0.08); border-radius:12px; padding:16px 18px; margin:8px 0; display:flex; flex-direction:column; gap:12px;">
+                    <div style="display:flex; align-items:flex-start; gap:10px;">
+                        <i class="fa-solid fa-circle-exclamation" style="color:#ef4444; font-size:1.3rem; flex-shrink:0; margin-top:2px;"></i>
+                        <div style="flex:1;">
+                            <div style="font-weight:800; color:#ef4444; margin-bottom:4px; font-size:0.95rem;">⚠️ ĐÃ XẢY RA SỰ CỐ</div>
+                            <div style="font-size:0.88rem; color:var(--text-primary); line-height:1.55;">${escapeHtml(errBanner)}</div>
+                        </div>
+                    </div>
+                </div>
+            `;
+            return;
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            const decodedChunk = decoder.decode(value, { stream: true });
+            if (!currentSession.historySnapshotRendered) {
+                fullMarkdownText += decodedChunk;
+                currentSession.streamBuffer = fullMarkdownText;
+                currentSession.fullMarkdownText = fullMarkdownText;
+            }
+            if (!currentSession.historySnapshotRendered) {
+                regenRenderer.schedule();
+            }
+        }
+        const finalChunk = decoder.decode();
+        if (!currentSession.historySnapshotRendered) {
+            fullMarkdownText += finalChunk;
+            currentSession.streamBuffer = fullMarkdownText;
+            currentSession.fullMarkdownText = fullMarkdownText;
+        }
+        showToast("✅ Đã tạo lại báo cáo thành công!", "fa-solid fa-circle-check");
+    } catch(e) {
+        if (currentSession.historySnapshotRendered) {
+            regenError = false;
+            regenStopped = false;
+        } else if (e.name === 'AbortError') {
+            regenStopped = true;
+            botBubble.innerHTML = formatSearchSources(fullMarkdownText || "*(Chưa có nội dung nào được tạo)*") + `
+                <div style="border:1.5px solid #94a3b8; background:rgba(148,163,184,0.08); border-radius:12px; padding:14px 18px; margin:12px 0; display:flex; align-items:center; gap:10px;">
+                    <i class="fa-solid fa-hand" style="color:#cbd5e1; font-size:1.2rem;"></i>
+                    <div style="font-size:0.88rem; color:var(--text-primary);">
+                        <strong style="color:#cbd5e1;">🛑 ĐÃ DỪNG TẠO</strong> — Bạn đã dừng tạo lại báo cáo.
+                    </div>
+                </div>
+            `;
+        } else {
+            regenError = true;
+            const errMsg = (e.message && e.message.includes("429"))
+                ? "⚠️ Hệ thống đang quá tải lượt truy cập API. Vui lòng thử lại sau ít phút!"
+                : "⚠️ Đã xảy ra lỗi trong quá trình kết nối AI. Vui lòng thử lại sau.";
+            botBubble.innerHTML = `
+                <div style="border:1.5px solid #ef4444; background:rgba(239,68,68,0.08); border-radius:12px; padding:16px 18px; margin:8px 0; display:flex; flex-direction:column; gap:12px;">
+                    <div style="display:flex; align-items:flex-start; gap:10px;">
+                        <i class="fa-solid fa-circle-exclamation" style="color:#ef4444; font-size:1.3rem; flex-shrink:0; margin-top:2px;"></i>
+                        <div style="flex:1;">
+                            <div style="font-weight:800; color:#ef4444; margin-bottom:4px; font-size:0.95rem;">⚠️ ĐÃ XẢY RA SỰ CỐ</div>
+                            <div style="font-size:0.88rem; color:var(--text-primary); line-height:1.55;">${escapeHtml(errMsg)}</div>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+    } finally {
+        regenRenderer.cancel();
+        stopStatusPolling();
+        currentSession.isGenerating = false;
+        if (!currentSession.historySnapshotRendered) {
+            currentSession.status = regenStopped ? "STOPPED" : (regenError ? "ERROR" : "COMPLETED");
+        }
+        if (currentSession.lockToken === requestLockToken) {
+            currentSession.lockToken = null;
+        }
+        releaseGlobalAILock(requestLockToken);
+        await fetchHistoryData(true);
+        notifyReportDetailChanged(reportId);
+        const historySynced = await refreshSessionReportFromHistory(
+            currentSession.id,
+            reportId,
+            requestGeneration
+        );
+
+        if (!historySynced) {
+            if (!regenError && !regenStopped) {
+                const finalReportText = currentSession.fullMarkdownText || fullMarkdownText;
+                const feedbackBarHtml = renderFeedbackBarHTML(reportId, 0, 0, [], finalReportText, false, false);
+                botBubble.innerHTML = formatSearchSources(finalReportText) + feedbackBarHtml;
+
+                if (window.renderMathInElement) {
+                    renderMathInElement(botBubble, {
+                        delimiters: [{left: '$$', right: '$$', display: true}, {left: '$', right: '$', display: false}],
+                        throwOnError: false
+                    });
+                }
+            }
+
+            persistSessionBubble(currentSession, `bot-bubble-${reportId}`, botBubble);
+        }
+        renderChatSessionsTabs();
+    }
+}
+
+/* ==============================================================================
+   24. WORKSPACE + REPORT DETAIL + FEEDBACK
+   ============================================================================== */
+function registerTaskPayloadFromHistoryItem(item) {
+    if (!item || !item.id) return;
+    const rawText = item.query || item.query_input || "";
+    let cleanPrompt = cleanHistoryQueryText(rawText);
+    const urlRegex = /(https?:\/\/[^\s]+)/g;
+    const matchedUrls = rawText.match(urlRegex) || [];
+
+    const seen = new Set();
+    const detectedUrls = [];
+    matchedUrls.forEach(u => {
+        const c = cleanCanonicalUrl(u);
+        if (c && !seen.has(c)) {
+            seen.add(c);
+            detectedUrls.push(u.trim());
+        }
+    });
+
+    (item.urls || []).forEach(u => {
+        const c = cleanCanonicalUrl(u);
+        if (c && !seen.has(c)) {
+            seen.add(c);
+            detectedUrls.push(u.trim());
+        }
+    });
+
+    const promptWithoutUrls = cleanPrompt
+        .replace(urlRegex, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    const mediaList = Array.isArray(item.media) ? [...item.media] : (item.media ? [item.media] : []);
+    let finalPrompt = promptWithoutUrls;
+    if (mediaList.length > 0 && (
+        promptWithoutUrls === mediaList[0].filename ||
+        /\.(?:png|jpe?g|gif|webp|bmp|mp[34]|wav|pdf|docx?)$/i.test(promptWithoutUrls)
+    )) {
+        finalPrompt = "";
+    }
+
+    activeTaskPayloads[item.id] = {
+        id: item.id,
+        prompt: deduplicateUrlsInText(finalPrompt),
+        urls: detectedUrls,
+        files: [],
+        reused_media: mediaList,
+        ocr_text: "",
+        user_display: deduplicateUrlsInText(cleanPrompt)
+    };
+}
+
+async function loadHistoryItemToChatDirect(item, targetSessionOverride = null) {
+    if (!item) {
+        showToast("Dữ liệu bài kiểm duyệt bị khuyết thiếu!", "fa-solid fa-triangle-exclamation");
+        return false;
+    }
+
+    const existingReportSession = targetSessionOverride
+        ? null
+        : chatSessions.find(session => session.reportId === item.id);
+    if (existingReportSession) {
+        showDemo();
+        if (activeSessionId !== existingReportSession.id) {
+            switchChatSession(existingReportSession.id);
+        }
+
+        if (existingReportSession.isGenerating) {
+            const userMessage = document.getElementById(`user-msg-${item.id}`);
+            const botBubble = document.getElementById(`bot-bubble-${item.id}`);
+            if (userMessage && botBubble && botBubble.innerHTML.trim()) {
+                showToast(
+                    "Bài kiểm duyệt này đang được xử lý; đã chuyển đến phiên đang chạy.",
+                    "fa-solid fa-window-restore"
+                );
+                return true;
+            }
+
+            const historySession = createNewChatSession(
+                true,
+                `Lịch sử: ${generateSessionTitle(cleanHistoryQueryText(item.query || item.query_input) || "Bài kiểm duyệt")}`
+            );
+            return loadHistoryItemToChatDirect(item, historySession);
+        }
+
+        return loadHistoryItemToChatDirect(item, existingReportSession);
+    }
+
+    let historySession = targetSessionOverride;
+    let createdHistorySession = false;
+    if (!historySession && (isGlobalAILocked || isGlobalAIRequestPending)) {
+        const historyTitle = generateSessionTitle(
+            cleanHistoryQueryText(item.query || item.query_input) || "Bài kiểm duyệt lịch sử"
+        );
+        historySession = createNewChatSession(true, `Lịch sử: ${historyTitle}`);
+        createdHistorySession = true;
+    }
+    if (!historySession && activeSessionId) {
+        historySession = session_store[activeSessionId] || null;
+    }
+    if (!historySession) {
+        historySession = createNewChatSession(true, "Lịch sử kiểm duyệt");
+        createdHistorySession = true;
+    }
+    if (activeSessionId !== historySession.id) {
+        switchChatSession(historySession.id);
+    }
+
+    const workspaceSession = historySession;
+    const workspaceHolder = workspaceSession ? `session:${workspaceSession.id}` : "workspace:default";
+    const previousReportId = workspaceSession?.reportId || activeWorkspaceReportId;
+    const alreadyOwnedByWorkspace = reportDetailOwnerships
+        .get(item.id)?.holders.has(workspaceHolder) || false;
+    const acquiredOwnership = await acquireReportDetailOwnership(item.id, workspaceHolder);
+    if (!acquiredOwnership) {
+        if (createdHistorySession) closeChatSession(historySession.id);
+        return false;
+    }
+
+    try {
+        const messagesBox = document.getElementById('messagesContainer');
+        showDemo();
+
+        activeWorkspaceReportId = item.id;
+        messagesBox.innerHTML = '';
+        messagesBox.setAttribute('data-loaded-id', String(item.id));
+        registerTaskPayloadFromHistoryItem(item);
+
+        const mediaList = Array.isArray(item.media) ? item.media : (item.media ? [item.media] : []);
+        let mediaHtml = '';
+
+        if (mediaList.length > 0) {
+            let imgItems = [];
+            let videoItems = [];
+            let audioItems = [];
+            let docItems = [];
+
+            mediaList.forEach(m => {
+                const fullUrl = m.file_url.startsWith('http') ? m.file_url : `${window.location.origin}${m.file_url}`;
+                if (m.type === 'image') {
+                    imgItems.push(`
+                        <div class="user-media-item-wrapper">
+                            <img src="${fullUrl}" class="user-media-item" onclick="openMediaLightbox('${fullUrl}', 'image')" alt="${escapeHtml(m.filename || 'Ảnh')}" />
+                        </div>`);
+                } else if (m.type === 'video') {
+                    videoItems.push(`<video src="${fullUrl}" controls playsinline class="user-video-item"></video>`);
+                } else if (m.type === 'audio') {
+                    let audioBlock = `<div style="padding:8px; background:var(--bg-surface); border-radius:8px; border:1px solid var(--border);">
+                        <div style="font-size:0.74rem; color:rgba(255,255,255,0.85); font-weight:600; margin-bottom:6px;">
+                            <i class="fa-solid fa-microphone-lines" style="color:var(--audio-badge-color);"></i> ${escapeHtml(m.filename || 'Audio')}
+                        </div>
+                        <audio controls src="${fullUrl}" style="width:100%; height:32px; margin-bottom:6px;"></audio>`;
+                    if (m.extracted_text) {
+                        audioBlock += `<div style="font-size:0.78rem; color:rgba(255,255,255,0.75); line-height:1.5; max-height:120px; overflow-y:auto; font-style:italic;">
+                            <strong style="color:var(--audio-badge-color);">Bản gỡ băng:</strong> ${escapeHtml(m.extracted_text.substring(0, 300))}${m.extracted_text.length > 300 ? '...' : ''}
+                        </div>`;
+                    }
+                    audioBlock += `</div>`;
+                    audioItems.push(audioBlock);
+                } else {
+                    docItems.push(`
+                    <div style="background:rgba(255,255,255,0.08); border:1px solid var(--border); padding:8px 12px; border-radius:6px; display:flex; align-items:center; justify-content:space-between;">
+                        <span style="font-size:0.82rem; font-weight:600;"><i class="fa-solid fa-file-lines" style="color:var(--accent-cyan); margin-right:6px;"></i>${escapeHtml(m.filename || 'Tài liệu')}</span>
+                        <a href="${fullUrl}" download target="_blank" style="background:var(--accent-cyan); color:#fff; padding:3px 8px; border-radius:5px; font-size:0.72rem; text-decoration:none;">Tải về</a>
+                    </div>`);
+                }
+            });
+
+            mediaHtml = '<div class="user-preview-container" style="display:flex; flex-direction:column; gap:8px; margin-bottom:8px;">';
+            if (imgItems.length > 0) mediaHtml += `<div class="user-media-grid">${imgItems.join('')}</div>`;
+            if (videoItems.length > 0) mediaHtml += videoItems.join('');
+            if (audioItems.length > 0) mediaHtml += `<div style="display:flex; flex-direction:column; gap:6px;">${audioItems.join('')}</div>`;
+            if (docItems.length > 0) mediaHtml += `<div style="display:flex; flex-direction:column; gap:6px;">${docItems.join('')}</div>`;
+            mediaHtml += '</div>';
+        }
+
+        const rawContent = cleanHistoryQueryText(item.raw_prompt || item.query || item.query_input);
+        const userMsg = document.createElement('div');
+        userMsg.className = 'message user-msg';
+        userMsg.id = `user-msg-${item.id}`;
+
+        const userContentHtml = `
+        <div class="user-bubble-wrapper" id="user-bubble-wrapper-${item.id}">
+            ${mediaHtml}
+            <div class="user-msg-text" id="user-text-${item.id}">
+                ${renderUserPromptWithPills(rawContent, item.urls)}
+            </div>
+            <div class="user-msg-footer" id="user-footer-${item.id}">
+                <button type="button" class="user-edit-btn" onclick="startEditUserPrompt('${item.id}')" title="Chỉnh sửa câu hỏi này">
+                    <i class="fa-solid fa-pen"></i> <span>Sửa</span>
+                </button>
+            </div>
+            <div class="user-edit-form" id="user-edit-form-${item.id}" style="display:none;">
+                <textarea class="user-edit-textarea" id="user-edit-input-${item.id}" placeholder="Chỉnh sửa câu hỏi..." oninput="autoResizeTextarea(this)"></textarea>
+                <div class="user-edit-actions">
+                    <button type="button" class="user-edit-btn-cancel" onclick="cancelEditUserPrompt('${item.id}')">Hủy</button>
+                    <button type="button" class="user-edit-btn-submit" onclick="submitEditUserPrompt('${item.id}')">
+                        <i class="fa-solid fa-paper-plane"></i> <span>Lưu & Gửi</span>
+                    </button>
+                </div>
+            </div>
+        </div>`;
+
+        userMsg.innerHTML = `<div class="bubble">${userContentHtml}</div>`;
+        messagesBox.appendChild(userMsg);
+
+        const botMsg = document.createElement('div');
+        botMsg.className = 'message bot-msg';
+        botMsg.id = `bot-msg-${item.id}`;
+        const botBubble = document.createElement('div');
+        botBubble.className = 'bubble markdown-body';
+        botBubble.id = `bot-bubble-${item.id}`;
+
+        if (item.status === 'PROCESSING') {
+            // [VẤN ĐỀ 2] Nếu đang PROCESSING (kể cả regenerate), hiển thị spinner live
+            botBubble.innerHTML = `
+                <div style="display:flex; align-items:center; gap:10px; color:var(--accent-cyan); font-weight:700; padding:8px 4px;">
+                    <i class="fa-solid fa-spinner fa-spin" style="font-size:1.1rem;"></i>
+                    <span>Đang đối soát và suy luận dữ liệu...</span>
+                </div>
+            `;
+        } else if (item.status === 'STOPPED') {
+            // [VẤN ĐỀ 4] Hiển thị trạng thái STOPPED
+            let fullContent = item.full_report || item.ai_analysis || '';
+            const partialHtml = fullContent ? formatSearchSources(fullContent) : "";
+            const feedbackBarHtml = renderFeedbackBarHTML(item.id, 0, 0, [], fullContent, false, false);
+            botBubble.innerHTML = partialHtml + `
+                <div style="border:1.5px solid #94a3b8; background:rgba(148,163,184,0.08); border-radius:12px; padding:14px 18px; margin:12px 0; display:flex; align-items:center; gap:10px;">
+                    <i class="fa-solid fa-hand" style="color:#cbd5e1; font-size:1.2rem;"></i>
+                    <div style="font-size:0.88rem; color:var(--text-primary);">
+                        <strong style="color:#cbd5e1;">🛑 ĐÃ DỪNG TẠO</strong> — Phiên kiểm duyệt này đã bị dừng theo yêu cầu người dùng.
+                    </div>
+                </div>
+            ` + feedbackBarHtml;
+        } else if (item.status === 'ERROR') {
+            botBubble.innerHTML = `
+                <div style="border:1.5px solid #ef4444; background:rgba(239,68,68,0.08); border-radius:12px; padding:16px 18px; margin:8px 0;">
+                    <div style="display:flex; align-items:flex-start; gap:10px;">
+                        <i class="fa-solid fa-circle-exclamation" style="color:#ef4444; font-size:1.3rem; flex-shrink:0; margin-top:2px;"></i>
+                        <div style="flex:1;">
+                            <div style="font-weight:800; color:#ef4444; margin-bottom:4px; font-size:0.95rem;">⚠️ ĐÃ XẢY RA SỰ CỐ</div>
+                            <div style="font-size:0.88rem; color:var(--text-primary); line-height:1.55;">${escapeHtml(item.report_summary || "Đã xảy ra lỗi trong quá trình xử lý.")}</div>
+                        </div>
+                    </div>
+                </div>
+            `;
+        } else {
+            // COMPLETED
+            let fullContent = item.full_report || item.ai_analysis || item.report_summary || '';
+
+            fullContent = appendVerifiedSourcesMarkdown(fullContent, item.sources_verified);
+
+            const formattedReportHtml = formatSearchSources(fullContent);
+            const feedbackBarHtml = renderFeedbackBarHTML(item.id, item.agree_count || 0, item.disagree_count || 0, item.comments || [], fullContent, false, false);
+            botBubble.innerHTML = formattedReportHtml + feedbackBarHtml;
+        }
+
+        botMsg.appendChild(botBubble);
+        messagesBox.appendChild(botMsg);
+
+        if (window.renderMathInElement) {
+            renderMathInElement(botBubble, {
+                delimiters: [{left: '$$', right: '$$', display: true}, {left: '$', right: '$', display: false}],
+                throwOnError: false
+            });
+        }
+
+        const chatScrollContainer = document.getElementById('chatBox');
+        chatScrollContainer.scrollTop = chatScrollContainer.scrollHeight;
+        if (workspaceSession) {
+            workspaceSession.reportId = item.id;
+            workspaceSession.status = item.status || "COMPLETED";
+            workspaceSession.streamBuffer = item.full_report || item.ai_analysis || item.report_summary || "";
+            workspaceSession.fullMarkdownText = workspaceSession.streamBuffer;
+            workspaceSession.messagesHtml = messagesBox.innerHTML;
+            workspaceSession.title = `Lịch sử: ${generateSessionTitle(cleanHistoryQueryText(item.query || item.query_input) || "Bài kiểm duyệt")}`;
+            renderChatSessionsTabs();
+        }
+        const renderedUserMessage = document.getElementById(`user-msg-${item.id}`);
+        const renderedBotBubble = document.getElementById(`bot-bubble-${item.id}`);
+        if (!renderedUserMessage || !renderedBotBubble ||
+            !messagesBox.contains(renderedUserMessage) ||
+            !messagesBox.contains(renderedBotBubble) ||
+            !renderedBotBubble.innerHTML.trim()) {
+            throw new Error(`History report ${item.id} did not render into the active workspace.`);
+        }
+        if (previousReportId && previousReportId !== item.id) {
+            releaseReportDetailOwnership(previousReportId, workspaceHolder);
+        }
+        showToast("Đã mở bài kiểm duyệt vào Bàn làm việc chính!", "fa-solid fa-circle-check");
+        return true;
+    } catch (err) {
+        if (!alreadyOwnedByWorkspace) {
+            releaseReportDetailOwnership(item.id, workspaceHolder);
+        }
+        console.error("[LOAD HISTORY ITEM ERROR]", err);
+        showToast("Lỗi hiển thị bài kiểm duyệt lên Bàn làm việc!", "fa-solid fa-circle-exclamation");
+        if (createdHistorySession) closeChatSession(historySession.id);
+        return false;
+    }
+}
+
+function openReportDetailFromHistoryDirect(reportId) {
+    const item = cachedHistoryData.find(h => h.id === reportId);
+    if (!item) return;
+    closeHistoryModal();
+    isForumModalDetail = false;
+    openReportDetailModalWithItem(item);
+}
+
+function openReportDetailFromForumDirect(postId) {
+    const item = cachedForumData.find(f => f.id === postId || f.origin_report_id === postId);
+    if (!item) return;
+    closeForumModal();
+    isForumModalDetail = true;
+    activeForumPostId = postId;
+    openReportDetailModalWithItem(item);
+}
+
+function getReportDetailSyncSnapshot(item) {
+    return {
+        status: item.status,
+        report_summary: item.report_summary,
+        full_report: item.full_report,
+        ai_analysis: item.ai_analysis,
+        timestamp: item.timestamp,
+        updated_at: item.updated_at,
+        sources_verified: JSON.stringify(item.sources_verified || []),
+        agree_count: item.agree_count,
+        disagree_count: item.disagree_count,
+        comments: JSON.stringify(item.comments || [])
+    };
+}
+
+function reportDetailSnapshotsEqual(left, right) {
+    return !!left && !!right &&
+        left.status === right.status &&
+        left.report_summary === right.report_summary &&
+        left.full_report === right.full_report &&
+        left.ai_analysis === right.ai_analysis &&
+        left.timestamp === right.timestamp &&
+        left.updated_at === right.updated_at &&
+        left.sources_verified === right.sources_verified &&
+        left.agree_count === right.agree_count &&
+        left.disagree_count === right.disagree_count &&
+        left.comments === right.comments;
+}
+
+function renderMediaItemsHTML(mediaItems) {
+    const items = Array.isArray(mediaItems) ? mediaItems : (mediaItems ? [mediaItems] : []);
+    return items.map(media => {
+        const url = String(media?.file_url || '');
+        if (!url.startsWith('/uploads/')) return '';
+        const safeUrl = escapeHtml(url);
+        const filename = escapeHtml(media.filename || 'Tệp đính kèm');
+        if (media.type === 'image') {
+            return `<img src="${safeUrl}" alt="${filename}" class="comment-media-image" onclick="openMediaLightbox('${safeUrl}','image')">`;
+        }
+        if (media.type === 'video') {
+            return `<video class="comment-media-video" controls preload="metadata" src="${safeUrl}"></video>`;
+        }
+        if (media.type === 'audio') {
+            return `<audio controls class="comment-media-audio" src="${safeUrl}"></audio>`;
+        }
+        return `<a class="comment-media-file" href="${safeUrl}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-file-arrow-down"></i> ${filename}</a>`;
+    }).join('');
+}
+
+function renderCommentTextHTML(text) {
+    const source = String(text || '');
+    const pattern = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<]+)/g;
+    let html = '';
+    let cursor = 0;
+    for (const match of source.matchAll(pattern)) {
+        html += escapeHtml(source.slice(cursor, match.index)).replace(/\n/g, '<br>');
+        const url = match[2] || match[3];
+        const cleanUrl = url.replace(/[.,!?;:]+$/, '');
+        const trailing = url.slice(cleanUrl.length);
+        try {
+            const parsed = new URL(cleanUrl);
+            if (!['http:', 'https:'].includes(parsed.protocol)) {
+                html += escapeHtml(match[0]);
+                cursor = match.index + match[0].length;
+                continue;
+            }
+        } catch (error) {
+            html += escapeHtml(match[0]);
+            cursor = match.index + match[0].length;
+            continue;
+        }
+        const linkText = match[1] || cleanUrl;
+        html += `<a href="${escapeHtml(cleanUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(linkText)}</a>${escapeHtml(trailing)}`;
+        cursor = match.index + match[0].length;
+    }
+    return html + escapeHtml(source.slice(cursor)).replace(/\n/g, '<br>');
+}
+
+function notifyReportDetailChanged(reportId) {
+    if (!reportSyncChannel || !reportId) return;
+    reportSyncChannel.postMessage({ type: "updated", reportId });
+}
+
+async function requestReportDetailFocus(reportId) {
+    const requestId = `${reportDetailTabId}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+    let focusAcknowledged = false;
+    if (reportSyncChannel) {
+        const acknowledged = new Promise(resolve => {
+            const timer = setTimeout(() => {
+                reportDetailFocusRequests.delete(requestId);
+                resolve(false);
+            }, 1500);
+            reportDetailFocusRequests.set(requestId, focused => {
+                clearTimeout(timer);
+                reportDetailFocusRequests.delete(requestId);
+                resolve(focused);
+            });
+        });
+        reportSyncChannel.postMessage({
+            type: "focus-request",
+            reportId,
+            requestId,
+            requesterTabId: reportDetailTabId
+        });
+        focusAcknowledged = await acknowledged;
+    } else {
+        try {
+            const acknowledged = new Promise(resolve => {
+                const timer = setTimeout(() => {
+                    reportDetailFocusRequests.delete(requestId);
+                    resolve(false);
+                }, 1500);
+                reportDetailFocusRequests.set(requestId, focused => {
+                    clearTimeout(timer);
+                    reportDetailFocusRequests.delete(requestId);
+                    resolve(focused);
+                });
+            });
+            localStorage.setItem("factai-report-detail-focus-request", JSON.stringify({
+                reportId,
+                requestId,
+                requestedAt: Date.now(),
+                requester: reportDetailTabId
+            }));
+            focusAcknowledged = await acknowledged;
+        } catch (error) {
+            console.warn("[REPORT DETAIL LOCK] Could not request focus from the owning window:", error);
+        }
+    }
+    if (focusAcknowledged) {
+        if (window.opener) window.close();
+        showToast(
+            "Bài kiểm duyệt đang được hiển thị tại cửa sổ ban đầu.",
+            "fa-solid fa-window-restore"
+        );
+        return true;
+    }
+    showToast(
+        "Không nhận được xác nhận từ cửa sổ ban đầu. Bài kiểm duyệt trùng đã bị chặn mở.",
+        "fa-solid fa-window-restore"
+    );
+    return false;
+}
+
+function clearReportDetailLease(reportId) {
+    const leaseKey = `factai-report-detail-owner:${reportId}`;
+    try {
+        const lease = JSON.parse(localStorage.getItem(leaseKey) || "null");
+        if (lease?.tabId === reportDetailTabId) localStorage.removeItem(leaseKey);
+    } catch (error) {
+        console.warn("[REPORT DETAIL LOCK] Could not release local report lease:", error);
+    }
+}
+
+function releaseReportDetailOwnership(reportId = ownedReportDetailId, holder = "modal") {
+    if (!reportId) return;
+    const ownership = reportDetailOwnerships.get(reportId);
+    if (!ownership) return;
+    if (holder === null) ownership.holders.clear();
+    else ownership.holders.delete(holder);
+    if (ownership.holders.size > 0) return;
+    reportDetailOwnerships.delete(reportId);
+    if (ownership.leaseTimer !== null) clearInterval(ownership.leaseTimer);
+    if (ownership.releaseLock) ownership.releaseLock();
+    else clearReportDetailLease(reportId);
+    if (ownedReportDetailId === reportId) ownedReportDetailId = null;
+}
+
+window.addEventListener("storage", event => {
+    if (event.key?.startsWith("factai-report-detail-focus-ack:") && event.newValue) {
+        try {
+            const acknowledgement = JSON.parse(event.newValue);
+            reportDetailFocusRequests.get(acknowledgement.requestId)?.(true);
+            localStorage.removeItem(event.key);
+        } catch (error) {
+            console.warn("[REPORT DETAIL LOCK] Could not read focus acknowledgement:", error);
+        }
+        return;
+    }
+    if (event.key !== "factai-report-detail-focus-request" || !event.newValue) return;
+    try {
+        const request = JSON.parse(event.newValue);
+        if (reportDetailOwnerships.has(request.reportId)) {
+            window.focus();
+            localStorage.setItem(`factai-report-detail-focus-ack:${request.requester}`, JSON.stringify({
+                requestId: request.requestId,
+                reportId: request.reportId,
+                focusedAt: Date.now()
+            }));
+        }
+    } catch (error) {
+        console.warn("[REPORT DETAIL LOCK] Could not read focus request:", error);
+    }
+});
+
+window.addEventListener("pagehide", () => {
+    for (const reportId of reportDetailOwnerships.keys()) {
+        releaseReportDetailOwnership(reportId, null);
+    }
+});
+
+async function acquireReportDetailOwnership(reportId, holder = "modal") {
+    const existingOwnership = reportDetailOwnerships.get(reportId);
+    if (existingOwnership) {
+        existingOwnership.holders.add(holder);
+        ownedReportDetailId = reportId;
+        return true;
+    }
+
+    if (navigator.locks?.request) {
+        let resolveAcquired;
+        let releaseLock;
+        const acquired = new Promise(resolve => { resolveAcquired = resolve; });
+        const lockHeld = new Promise(resolve => { releaseLock = resolve; });
+        navigator.locks.request(
+            `factai-report-detail:${reportId}`,
+            { mode: "exclusive", ifAvailable: true },
+            async lock => {
+                if (!lock) {
+                    resolveAcquired(false);
+                    return;
+                }
+                ownedReportDetailId = reportId;
+                reportDetailOwnerships.set(reportId, {
+                    releaseLock,
+                    leaseTimer: null,
+                    holders: new Set([holder])
+                });
+                resolveAcquired(true);
+                await lockHeld;
+            }
+        ).catch(error => {
+            console.warn("[REPORT DETAIL LOCK] Could not acquire browser lock:", error);
+            resolveAcquired(false);
+        });
+
+        const acquiredLock = await acquired;
+        if (!acquiredLock) requestReportDetailFocus(reportId);
+        return acquiredLock;
+    }
+
+    const leaseKey = `factai-report-detail-owner:${reportId}`;
+    const leaseDurationMs = 120000;
+    let existingLease;
+    try {
+        existingLease = JSON.parse(localStorage.getItem(leaseKey) || "null");
+    } catch (error) {
+        console.warn("[REPORT DETAIL LOCK] Could not read local report lease:", error);
+        showToast("Không thể xác nhận cửa sổ đang sở hữu bài kiểm duyệt.", "fa-solid fa-triangle-exclamation");
+        return false;
+    }
+    if (existingLease?.tabId && existingLease.tabId !== reportDetailTabId &&
+        existingLease.expiresAt > Date.now()) {
+        requestReportDetailFocus(reportId);
+        return false;
+    }
+
+    const writeLease = () => {
+        localStorage.setItem(leaseKey, JSON.stringify({
+            tabId: reportDetailTabId,
+            expiresAt: Date.now() + leaseDurationMs
+        }));
+    };
+    try {
+        writeLease();
+        await new Promise(resolve => setTimeout(resolve, 100));
+        const confirmedLease = JSON.parse(localStorage.getItem(leaseKey) || "null");
+        if (confirmedLease?.tabId !== reportDetailTabId) {
+            requestReportDetailFocus(reportId);
+            return false;
+        }
+        ownedReportDetailId = reportId;
+        const leaseTimer = setInterval(() => {
+            if (!reportDetailOwnerships.has(reportId)) return;
+            try {
+                writeLease();
+            } catch (error) {
+                console.warn("[REPORT DETAIL LOCK] Could not renew local report lease:", error);
+            }
+        }, 10000);
+        reportDetailOwnerships.set(reportId, {
+            releaseLock: null,
+            leaseTimer,
+            holders: new Set([holder])
+        });
+        return true;
+    } catch (error) {
+        console.warn("[REPORT DETAIL LOCK] Could not claim local report lease:", error);
+        showToast("Không thể xác nhận quyền mở duy nhất cho bài kiểm duyệt.", "fa-solid fa-triangle-exclamation");
+        return false;
+    }
+}
+
+function stopReportDetailSync() {
+    reportDetailSyncGeneration += 1;
+    if (reportDetailSyncTimer !== null) clearTimeout(reportDetailSyncTimer);
+    reportDetailSyncTimer = null;
+    if (reportDetailSyncController) reportDetailSyncController.abort();
+    reportDetailSyncController = null;
+    reportDetailSyncInFlight = false;
+}
+
+function startReportDetailSync(item) {
+    stopReportDetailSync();
+    reportDetailSyncSnapshot = getReportDetailSyncSnapshot(item);
+    if (isForumModalDetail || !item?.id) return;
+    syncOpenReportDetail(reportDetailSyncGeneration);
+}
+
+async function syncOpenReportDetail(generation = reportDetailSyncGeneration) {
+    const item = currentlyModalReportItem;
+    const modal = document.getElementById('reportDetailModal');
+    if (generation !== reportDetailSyncGeneration || reportDetailSyncInFlight ||
+        isForumModalDetail || !item?.id || !modal || modal.style.display === 'none') return;
+
+    const reportId = item.id;
+    const controller = new AbortController();
+    reportDetailSyncController = controller;
+    reportDetailSyncInFlight = true;
+    try {
+        const response = await fetch(
+            `${window.location.origin}/api/history/${encodeURIComponent(reportId)}`,
+            {
+                headers: { 'ngrok-skip-browser-warning': 'true', 'Cache-Control': 'no-cache' },
+                cache: 'no-store',
+                signal: controller.signal
+            }
+        );
+        if (!response.ok) {
+            throw new Error(`History detail sync failed: HTTP ${response.status}`);
+        }
+        const latest = await response.json();
+        if (generation !== reportDetailSyncGeneration ||
+            currentlyModalReportItem?.id !== reportId || isForumModalDetail) return;
+
+        const snapshot = getReportDetailSyncSnapshot(latest);
+        if (!reportDetailSnapshotsEqual(snapshot, reportDetailSyncSnapshot)) {
+            reportDetailSyncSnapshot = snapshot;
+            const cachedItem = cachedHistoryData.find(entry => entry.id === reportId);
+            if (cachedItem) Object.assign(cachedItem, latest);
+            currentlyModalReportItem = cachedItem || latest;
+            openReportDetailModalWithItem(currentlyModalReportItem, true);
+        }
+    } catch (error) {
+        if (error.name !== 'AbortError') {
+            console.warn("[REPORT DETAIL SYNC] Could not refresh report:", error);
+        }
+    } finally {
+        if (reportDetailSyncController === controller) {
+            reportDetailSyncController = null;
+            reportDetailSyncInFlight = false;
+        }
+        if (generation === reportDetailSyncGeneration &&
+            currentlyModalReportItem?.id === reportId &&
+            !isForumModalDetail &&
+            document.getElementById('reportDetailModal')?.style.display !== 'none') {
+            reportDetailSyncTimer = setTimeout(() => syncOpenReportDetail(generation), 1800);
+        }
+    }
+}
+
+async function openReportDetailModalWithItem(item, preserveSync = false) {
+    const previousModalReportId = currentlyModalReportItem?.id;
+    if (!preserveSync) {
+        const acquiredOwnership = await acquireReportDetailOwnership(item.id);
+        if (!acquiredOwnership) return false;
+        if (previousModalReportId && previousModalReportId !== item.id) {
+            releaseReportDetailOwnership(previousModalReportId, "modal");
+        }
+    }
+    if (!preserveSync) stopReportDetailSync();
+    currentlyModalReportItem = item;
+    registerTaskPayloadFromHistoryItem(item);
+
+    const titleEl = document.getElementById('reportDetailModalTitle');
+    const bodyEl = document.getElementById('reportDetailModalBody');
+
+    const rawContent = cleanHistoryQueryText(item.query || item.query_input);
+    const cleanQuery = rawContent ? rawContent.trim().replace(/^\s+/, '') : '';
+    titleEl.textContent = cleanQuery.substring(0, 42) + (cleanQuery.length > 42 ? '...' : '');
+
+    let fullContent = item.full_report || item.ai_analysis || item.report_summary || '';
+
+    fullContent = appendVerifiedSourcesMarkdown(fullContent, item.sources_verified);
+
+    const formattedReportHtml = formatSearchSources(fullContent);
+
+    const feedbackBarHtml = renderFeedbackBarHTML(
+        item.id,
+        item.agree_count || 0,
+        item.disagree_count || 0,
+        item.comments || [],
+        fullContent,
+        isForumModalDetail,
+        true
+    );
+
+    bodyEl.innerHTML = `
+        <div style="margin-bottom:12px; padding-bottom:10px; border-bottom:1px solid var(--border);">
+            <div style="font-size:0.78rem; color:var(--text-secondary); margin-bottom:4px; display:flex; justify-content:space-between; align-items:center;">
+                <span><i class="fa-regular fa-clock"></i> Thời gian: <strong>${item.timestamp}</strong></span>
+                <span>Người kiểm duyệt: <strong>${escapeHtml(item.username || 'Thành viên')}</strong></span>
+            </div>
+            <div style="font-size:0.92rem; font-weight:700; color:var(--text-primary); text-indent:0 !important; text-align:left;">
+                <i class="fa-solid fa-quote-left" style="color:var(--accent-cyan); margin-right:6px;"></i>${escapeHtml(cleanQuery)}
+            </div>
+        </div>
+        ${formattedReportHtml}
+        ${renderMediaItemsHTML(item.media)}
+        ${feedbackBarHtml}
+    `;
+
+    if (window.renderMathInElement) {
+        renderMathInElement(bodyEl, {
+            delimiters: [{left: '$$', right: '$$', display: true}, {left: '$', right: '$', display: false}],
+            throwOnError: false
+        });
+    }
+
+    document.getElementById('reportDetailModal').style.display = 'flex';
+    if (!preserveSync) startReportDetailSync(item);
+    return true;
+}
+
+function closeReportDetailModal() {
+    stopReportDetailSync();
+    document.getElementById('reportDetailModal').style.display = 'none';
+    if (currentlyModalReportItem?.id) {
+        releaseReportDetailOwnership(currentlyModalReportItem.id, "modal");
+    }
+    currentlyModalReportItem = null;
+}
+
+async function loadCurrentReportToWorkspaceFromModal() {
+    if (!currentlyModalReportItem) {
+        showToast("Dữ liệu bài kiểm duyệt không khả dụng!", "fa-solid fa-triangle-exclamation");
+        return;
+    }
+    const itemToLoad = currentlyModalReportItem;
+    const loaded = await loadHistoryItemToChatDirect(itemToLoad);
+    if (loaded) closeReportDetailModal();
+}
+
+/* ==============================================================================
+   25. FEEDBACK BAR + COMMENTS + FOLLOWUP
+   ============================================================================== */
+function renderFeedbackBarHTML(reportId, agreeCount = 0, disagreeCount = 0, commentsList = [], reportContext = "", isForumMode = false, isModal = false) {
+    const safeReportId = escapeHtml(reportId);
+    const prefix = isModal ? 'modal-' : '';
+    const commentsCount = commentsList ? commentsList.length : 0;
+    const isGroupB = isGroupBContent(reportContext);
+    const isGatekeeper = isGatekeeperContent(reportContext);
+
+    const histItem = cachedHistoryData.find(h => h.id === reportId);
+    const isShared = histItem ? (histItem.is_public === true) : false;
+    const forumItem = cachedForumData.find(item => item.id === reportId || item.origin_report_id === reportId);
+    const viewerVote = forumItem?.viewer_vote || currentlyModalReportItem?.viewer_vote || null;
+
+    let forumVoteButtons = '';
+    let regenerateButton = '';
+
+    if (isForumMode) {
+        forumVoteButtons = `
+            <button type="button" class="action-icon-btn ${viewerVote === 'agree' ? 'active-agree' : ''}" id="${prefix}btn-agree-${safeReportId}" onclick="voteReport('${safeReportId}', 'agree', this, event)" data-tooltip="Đồng ý (${agreeCount})" aria-label="Đồng ý">
+                <i class="fa-${viewerVote === 'agree' ? 'solid' : 'regular'} fa-thumbs-up"></i>
+                <span class="action-icon-badge" id="count-agree-${safeReportId}">${agreeCount}</span>
+            </button>
+            <button type="button" class="action-icon-btn ${viewerVote === 'disagree' ? 'active-disagree' : ''}" id="${prefix}btn-disagree-${safeReportId}" onclick="voteReport('${safeReportId}', 'disagree', this, event)" data-tooltip="Không đồng ý (${disagreeCount})" aria-label="Không đồng ý">
+                <i class="fa-${viewerVote === 'disagree' ? 'solid' : 'regular'} fa-thumbs-down"></i>
+                <span class="action-icon-badge" id="count-disagree-${safeReportId}">${disagreeCount}</span>
+            </button>
+            <button type="button" class="action-icon-btn" id="${prefix}btn-cmt-toggle-${safeReportId}" onclick="toggleCommentsDrawer('${safeReportId}', ${isModal})" data-tooltip="Ý kiến thảo luận (${commentsCount})" aria-label="Ý kiến thảo luận">
+                <i class="fa-regular fa-comment-dots"></i>
+                <span class="action-icon-badge" id="count-cmt-${safeReportId}">${commentsCount}</span>
+            </button>
+            <button type="button" class="action-icon-btn btn-report" id="${prefix}btn-report-${safeReportId}" onclick="openReportModal('${safeReportId}', event)" data-tooltip="Báo cáo vi phạm" aria-label="Báo cáo vi phạm">
+                <i class="fa-solid fa-flag"></i>
+            </button>
+        `;
+    } else {
+        regenerateButton = `
+            <button type="button" class="action-icon-btn btn-regenerate" onclick="handleRegenerate('${safeReportId}')" data-tooltip="Tạo lại báo cáo kiểm duyệt này" aria-label="Tạo lại">
+                <i class="fa-solid fa-arrows-rotate motion-spin-hover"></i>
+            </button>
+        `;
+    }
+
+    let shareHtml = '';
+    if (isGroupB || isGatekeeper) {
+        shareHtml = `
+            <button type="button" class="action-icon-btn locked-btn" disabled data-tooltip="Khóa chia sẻ do nội dung riêng tư" aria-label="Khóa chia sẻ">
+                <i class="fa-solid fa-lock" style="color:var(--text-secondary)"></i>
+            </button>
+        `;
+    } else {
+        let forumShareOption = '';
+        if (!isForumMode) {
+            forumShareOption = `
+                <button type="button" class="share-popover-item" data-share-toggle-id="${safeReportId}" data-share-report-id="${safeReportId}" onclick="toggleShareToForum('${safeReportId}', event)">
+                    <i class="${isShared ? 'fa-solid fa-ban' : 'fa-solid fa-globe'}" style="color:${isShared ? '#ef4444' : '#10b981'}"></i>
+                    <span>${isShared ? 'Gỡ khỏi Diễn đàn' : 'Đăng lên Diễn đàn'}</span>
+                </button>
+            `;
+        }
+
+        shareHtml = `
+        <div class="share-popover-container" onclick="event.stopPropagation()">
+            <button type="button" class="action-icon-btn" onclick="toggleSharePopover('${prefix}detail-${safeReportId}', event)" data-tooltip="Chia sẻ bài kiểm duyệt" aria-label="Chia sẻ">
+                <i class="fa-solid fa-share-nodes" style="color:var(--accent-cyan)"></i>
+            </button>
+            <div class="share-popover-menu" id="share-popover-${prefix}detail-${safeReportId}">
+                <button type="button" class="share-popover-item" onclick="copyReportShareLink('${safeReportId}', event)">
+                    <i class="fa-regular fa-copy" style="color:var(--accent-cyan)"></i>
+                    <span>Sao chép liên kết</span>
+                </button>
+                ${forumShareOption}
+            </div>
+        </div>
+        `;
+    }
+
+    return `
+    <div class="feedback-action-bar" id="${prefix}feedback-bar-${safeReportId}">
+        ${forumVoteButtons}
+        ${regenerateButton}
+        ${shareHtml}
+
+        <button type="button" class="action-icon-btn btn-ai-assistant" onclick="toggleFollowupDrawer('${safeReportId}', ${isModal})" data-tooltip="Hỏi đáp sâu cùng Trợ lý AI" aria-label="Hỏi đáp Trợ lý AI">
+            <i class="fa-solid fa-wand-magic-sparkles motion-pulse"></i>
+        </button>
+    </div>
+
+    <div class="comments-drawer" id="${prefix}comments-drawer-${safeReportId}">
+        <div style="font-size:0.82rem; font-weight:800; color:var(--text-primary); margin-bottom:8px; display:flex; justify-content:space-between; align-items:center;">
+            <span><i class="fa-solid fa-comments" style="color:var(--accent-cyan);"></i> Thảo Luận Cộng Đồng</span>
+            <span style="font-size:0.72rem; color:var(--text-secondary);">Mọi thành viên đều có thể đóng góp ý kiến</span>
+        </div>
+        <div class="comments-list" id="${prefix}comments-list-${safeReportId}">
+            ${renderCommentsItemsHTML(commentsList, safeReportId)}
+        </div>
+        <div class="comment-input-row">
+            <input type="text" class="comment-input" id="${prefix}comment-input-${safeReportId}" placeholder="Nhập ý kiến đóng góp của bạn..." onkeydown="if(event.key==='Enter') handleOpinionSubmit('${safeReportId}', event)">
+            <label class="comment-attach-btn" title="Đính kèm ảnh, video hoặc tệp">
+                <i class="fa-solid fa-paperclip"></i>
+                <input class="comment-media-input" type="file" multiple accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xlsx,.xls,.txt,.csv" aria-label="Đính kèm ảnh, video hoặc tệp">
+            </label>
+            <button type="button" class="comment-send-btn" onclick="handleOpinionSubmit('${safeReportId}', event)">
+                <i class="fa-solid fa-paper-plane"></i> <span>Gửi</span>
+            </button>
+        </div>
+    </div>
+
+    <div class="followup-drawer" id="${prefix}followup-drawer-${safeReportId}">
+        <div class="followup-header">
+            <span><i class="fa-solid fa-robot" style="color:var(--accent-indigo);"></i> Trợ Lý AI Giải Đáp Báo Cáo</span>
+            <button type="button" onclick="toggleFollowupDrawer('${safeReportId}', ${isModal})" style="background:none; border:none; color:var(--text-secondary); cursor:pointer; font-size:1rem; width:36px; height:36px; display:flex; align-items:center; justify-content:center;" aria-label="Đóng trợ lý"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <div class="quick-chips-box">
+            <button type="button" class="quick-chip" onclick="askFollowupQuestion('${safeReportId}', 'Tại sao hệ thống lại đưa ra thang điểm và kết luận này?', ${isModal})">
+                <i class="fa-solid fa-circle-question"></i> <span>Cơ sở chấm điểm?</span>
+            </button>
+            <button type="button" class="quick-chip" onclick="askFollowupQuestion('${safeReportId}', 'Nguồn tra cứu từ Tavily Search có thực sự uy tín và xác thực không?', ${isModal})">
+                <i class="fa-solid fa-earth-americas"></i> <span>Độ tin cậy nguồn tin?</span>
+            </button>
+            <button type="button" class="quick-chip" onclick="askFollowupQuestion('${safeReportId}', 'Hãy phân tích chi tiết hơn các điểm mâu thuẫn logic hoặc dấu vết kỹ thuật.', ${isModal})">
+                <i class="fa-solid fa-microscope"></i> <span>Soi kỹ mâu thuẫn?</span>
+            </button>
+        </div>
+
+        <div class="followup-chat-box" id="${prefix}followup-chat-box-${safeReportId}">
+            <div class="followup-msg-ai">
+                Xin chào! Tôi có thể giúp bạn làm rõ các phát hiện kỹ thuật, giải thích logic mâu thuẫn hoặc phân tích cơ sở tra cứu của báo cáo này.
+            </div>
+        </div>
+
+        <div class="comment-input-row" style="margin-top:8px;">
+            <input type="text" class="comment-input" id="${prefix}followup-input-${safeReportId}" placeholder="Hỏi thêm về báo cáo này..." onkeydown="if(event.key==='Enter') askFollowupCustom('${safeReportId}', ${isModal})">
+            <button type="button" class="comment-send-btn" id="${prefix}followup-send-btn-${safeReportId}" onclick="askFollowupCustom('${safeReportId}', ${isModal})">
+                <i class="fa-solid fa-arrow-up"></i> <span>Hỏi</span>
+            </button>
+            <button type="button" class="stop-btn" id="${prefix}followup-stop-btn-${safeReportId}" style="display:none; padding:6px 14px; min-height:36px; border-radius:6px;" onclick="stopFollowupGeneration('${safeReportId}', ${isModal})">
+                <i class="fa-solid fa-square"></i> <span>Dừng</span>
+            </button>
+        </div>
+    </div>
+    `;
+}
+
+function renderCommentsItemsHTML(commentsList, postId = '') {
+    if (!commentsList || commentsList.length === 0) {
+        return `<div style="text-align:center; color:var(--text-secondary); padding:10px; font-size:0.78rem;" id="no-cmt-placeholder">Chưa có bình luận nào trên Diễn đàn. Hãy là người đầu tiên nêu ý kiến!</div>`;
+    }
+    return commentsList.map(c => {
+        const authorName = c.username || "Thành viên";
+        const isMyComment = currentUser && (c.user_id === currentUser.id || currentUser.is_admin);
+        let actionBtnHtml = '';
+        if (isMyComment) {
+            actionBtnHtml = `
+                <button type="button" class="comment-action-btn comment-delete-btn" onclick="deleteForumCommentAction('${c.id}', '${postId}', event)" title="Xóa bình luận này">
+                    <i class="fa-solid fa-trash-can"></i> <span>Xóa</span>
+                </button>
+            `;
+        } else {
+            actionBtnHtml = `
+                <button type="button" class="comment-action-btn comment-report-btn" onclick="openCommentReportModal('${c.id}', event)" title="Báo cáo bình luận này vi phạm">
+                    <i class="fa-solid fa-flag"></i> <span>Báo cáo</span>
+                </button>
+            `;
+        }
+
+        return `
+        <div class="comment-item" id="comment-item-${c.id}">
+            <div class="comment-header">
+                <span class="comment-author-badge"><i class="fa-solid fa-circle-user"></i> ${escapeHtml(authorName)}</span>
+                <div class="comment-actions">
+                    <span style="font-size:0.7rem; color:var(--text-secondary); margin-right:4px;">${escapeHtml(c.timestamp || '')}</span>
+                    ${actionBtnHtml}
+                </div>
+            </div>
+            <div class="comment-content-text">${renderCommentTextHTML(c.text || '')}</div>
+            ${renderMediaItemsHTML(c.media)}
+        </div>
+    `;}).join('');
+}
+
+async function voteReport(reportId, voteType, btnEl, event) {
+    if (event) event.stopPropagation();
+    try {
+        const response = await fetch(`${window.location.origin}/api/forum/${encodeURIComponent(reportId)}/vote`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' },
+            body: JSON.stringify({ vote_type: voteType })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || 'Không thể ghi nhận lựa chọn.');
+        document.querySelectorAll(`[id="count-agree-${CSS.escape(reportId)}"]`).forEach(el => el.textContent = data.agree_count);
+        document.querySelectorAll(`[id="count-disagree-${CSS.escape(reportId)}"]`).forEach(el => el.textContent = data.disagree_count);
+        const forumPost = cachedForumData.find(item => item.id === reportId || item.origin_report_id === reportId);
+        if (forumPost) {
+            forumPost.agree_count = data.agree_count;
+            forumPost.disagree_count = data.disagree_count;
+            forumPost.viewer_vote = data.selected_vote;
+            localStorage.setItem('factai_forum_cache', JSON.stringify(cachedForumData));
+        }
+        document.querySelectorAll(
+            `[id="btn-agree-${CSS.escape(reportId)}"],[id="btn-disagree-${CSS.escape(reportId)}"],` +
+            `[id="modal-btn-agree-${CSS.escape(reportId)}"],[id="modal-btn-disagree-${CSS.escape(reportId)}"]`
+        ).forEach(button => {
+            button.classList.remove('active-agree', 'active-disagree');
+            const icon = button.querySelector('i');
+            if (icon) {
+                icon.classList.remove('fa-solid');
+                icon.classList.add('fa-regular');
+            }
+        });
+        const selected = data.selected_vote && (
+            document.getElementById(`btn-${data.selected_vote}-${reportId}`) ||
+            document.getElementById(`modal-btn-${data.selected_vote}-${reportId}`)
+        );
+        if (selected) {
+            selected.classList.add(data.selected_vote === 'agree' ? 'active-agree' : 'active-disagree');
+            const icon = selected.querySelector('i');
+            if (icon) {
+                icon.classList.remove('fa-regular');
+                icon.classList.add('fa-solid');
+            }
+        }
+        showToast(data.action === 'removed' ? 'Đã gỡ lựa chọn của bạn.' : 'Đã ghi nhận lựa chọn của bạn.');
+    } catch (error) {
+        showToast(error.message || 'Không thể ghi nhận lựa chọn.', 'fa-solid fa-triangle-exclamation');
+    }
+}
+
+function toggleCommentsDrawer(reportId, isModal = false) {
+    const prefix = isModal ? 'modal-' : '';
+    const drawer = document.getElementById(`${prefix}comments-drawer-${reportId}`);
+    if (!drawer) return;
+    drawer.style.display = drawer.style.display === 'block' ? 'none' : 'block';
+    if (drawer.style.display === 'block') {
+        const input = document.getElementById(`${prefix}comment-input-${reportId}`);
+        if (input && window.innerWidth > 768) input.focus();
+    }
+}
+
+function toggleFollowupDrawer(reportId, isModal = false) {
+    const prefix = isModal ? 'modal-' : '';
+    const drawer = document.getElementById(`${prefix}followup-drawer-${reportId}`);
+    if (!drawer) return;
+    drawer.style.display = drawer.style.display === 'block' ? 'none' : 'block';
+    if (drawer.style.display === 'block') {
+        const input = document.getElementById(`${prefix}followup-input-${reportId}`);
+        if (input && window.innerWidth > 768) input.focus();
+    }
+}
+
+function stopFollowupGeneration(reportId, isModal = false) {
+    if (followupAbortController) {
+        followupAbortController.abort();
+        followupAbortController = null;
+    }
+    isFollowupGenerating = false;
+    updateFollowupUI(reportId, false, isModal);
+    showToast("Đã dừng phản hồi Trợ lý AI!", "fa-solid fa-hand");
+}
+
+function updateFollowupUI(reportId, generating, isModal = false) {
+    const prefix = isModal ? 'modal-' : '';
+    const sendBtn = document.getElementById(`${prefix}followup-send-btn-${reportId}`);
+    const stopBtn = document.getElementById(`${prefix}followup-stop-btn-${reportId}`);
+    if (sendBtn) sendBtn.style.display = generating ? 'none' : 'inline-flex';
+    if (stopBtn) stopBtn.style.display = generating ? 'inline-flex' : 'none';
+}
+
+function askFollowupCustom(reportId, isModal = false) {
+    const prefix = isModal ? 'modal-' : '';
+    const input = document.getElementById(`${prefix}followup-input-${reportId}`);
+    if (!input) return;
+    const q = input.value.trim();
+    if (!q) return;
+    input.value = '';
+    askFollowupQuestion(reportId, q, isModal);
+}
+
+async function askFollowupQuestion(reportId, questionText, isModal = false, targetAiMsgEl = null) {
+    if (isFollowupGenerating) return;
+    if (isGlobalAILocked || isGlobalAIRequestPending) {
+        showToast("Hệ thống đang xử lý một yêu cầu AI khác. Vui lòng chờ hoàn tất.", "fa-solid fa-hourglass-half");
+        return;
+    }
+
+    const prefix = isModal ? 'modal-' : '';
+    const chatBox = document.getElementById(`${prefix}followup-chat-box-${reportId}`);
+    if (!chatBox) return;
+    if (!reserveGlobalAIRequest()) {
+        showToast("Hệ thống đang xử lý một yêu cầu AI khác. Vui lòng chờ hoàn tất.", "fa-solid fa-hourglass-half");
+        return;
+    }
+
+    let aiMsg = targetAiMsgEl;
+    if (!aiMsg) {
+        const userMsg = document.createElement('div');
+        userMsg.className = 'followup-msg-user';
+        userMsg.textContent = questionText;
+        chatBox.appendChild(userMsg);
+
+        aiMsg = document.createElement('div');
+        aiMsg.className = 'followup-msg-ai markdown-body';
+        chatBox.appendChild(aiMsg);
+    }
+
+    aiMsg.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> <span>Trợ lý AI đang suy luận...</span>`;
+    chatBox.scrollTop = chatBox.scrollHeight;
+
+    let reportContext = "";
+    const currentItem = currentlyModalReportItem || cachedHistoryData.find(h => h.id === reportId) || cachedForumData.find(f => f.id === reportId);
+    if (currentItem) reportContext = currentItem.full_report || currentItem.ai_analysis || "";
+
+    lastFollowupMap[reportId] = { questionText, reportContext };
+    isFollowupGenerating = true;
+    updateFollowupUI(reportId, true, isModal);
+    followupAbortController = new AbortController();
+    const requestLockToken = applyGlobalAILock(null);
+    releaseGlobalAIRequestReservation();
+
+    let fullText = "";
+    const renderScheduler = createStreamRenderScheduler(() => {
+        aiMsg.innerHTML = formatSearchSources(fullText);
+        chatBox.scrollTop = chatBox.scrollHeight;
+    }, 60);
+    try {
+        const res = await fetch(`${window.location.origin}/api/followup`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' },
+            body: JSON.stringify({ report_id: reportId, question: questionText, report_context: reportContext }),
+            signal: followupAbortController.signal
+        });
+
+        if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            if (errData.code === "API_KEYS_REQUIRED" || (errData.message && errData.message.includes("Cài đặt trước khi sử dụng"))) {
+                showToast("Vui lòng nhập đầy đủ API Key cá nhân trong Cài đặt!", "fa-solid fa-key");
+                openSettings();
+                switchTab('tab-general', document.getElementById('tabBtnGeneral'));
+                aiMsg.textContent = API_KEYS_REQUIRED_MSG;
+                return;
+            }
+            aiMsg.textContent = errData.message || errData.detail || "Không thể kết nối tới Trợ lý AI. Vui lòng thử lại sau.";
+            return;
+        }
+
+        const verifiedSources = Array.isArray(currentItem?.sources_verified)
+            ? currentItem.sources_verified
+            : [];
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            fullText += decoder.decode(value, { stream: true });
+            renderScheduler.schedule();
+        }
+        fullText += decoder.decode();
+        renderScheduler.flush();
+        aiMsg.innerHTML = formatSearchSources(
+            appendVerifiedSourcesMarkdown(fullText, verifiedSources)
+        );
+    } catch (err) {
+        if (err.name === 'AbortError') {
+            renderScheduler.cancel();
+            const verifiedSources = Array.isArray(currentItem?.sources_verified)
+                ? currentItem.sources_verified
+                : [];
+            aiMsg.innerHTML = formatSearchSources(
+                appendVerifiedSourcesMarkdown(fullText || "*(Đã dừng tạo phản hồi)*", verifiedSources)
+            );
+        } else {
+            renderScheduler.cancel();
+            aiMsg.textContent = "⚠️ Đã xảy ra lỗi trong quá trình kết nối AI. Vui lòng thử lại sau.";
+        }
+    } finally {
+        renderScheduler.cancel();
+        isFollowupGenerating = false;
+        followupAbortController = null;
+        releaseGlobalAILock(requestLockToken);
+        updateFollowupUI(reportId, false, isModal);
+
+        if (window.renderMathInElement) {
+            renderMathInElement(aiMsg, {
+                delimiters: [{left: '$$', right: '$$', display: true}, {left: '$', right: '$', display: false}],
+                throwOnError: false
+            });
+        }
+    }
+}
+
+/* ==============================================================================
+   26. FORUM MANAGEMENT
+   ============================================================================== */
+function matchRecordMultiField(item, tokens, cleanKw, filterTag) {
+    if (!item) return false;
+    if (filterTag && filterTag !== "ALL") {
+        try {
+            const meta = extractClientVerdictAndScore(item);
+            if (meta.verdict !== filterTag) return false;
+        } catch (ex) {
+            return false;
+        }
+    }
+    if (!tokens || tokens.length === 0) return true;
+    const fields = [
+        item.query || '',
+        item.query_input || '',
+        item.raw_prompt || '',
+        item.content || '',
+        item.author_name || '',
+        item.username || '',
+        item.scraped_content || '',
+        item.report_summary || '',
+        item.full_report || '',
+        item.ai_analysis || ''
+    ];
+    const combined = removeVietnameseTones(fields.join(' '));
+    if (cleanKw && combined.includes(cleanKw)) return true;
+    return tokens.every(tok => combined.includes(tok));
+}
+
+async function submitDirectForumPost() {
+    if (!currentUser) {
+        openAuthModal();
+        return;
+    }
+
+    const contentEl = document.getElementById('directForumPostContent');
+    const submitBtn = document.getElementById('directForumSubmitBtn');
+    if (!contentEl) return;
+
+    const contentText = deduplicateUrlsInText(contentEl.value.trim());
+    const totalMediaCount = directForumFiles.length + directForumPastedImages.length + directForumUrls.length;
+
+    if (!contentText && totalMediaCount === 0) {
+        showToast("Vui lòng nhập nội dung bài viết hoặc dán ảnh / đính kèm tệp tin!", "fa-solid fa-circle-exclamation");
+        return;
+    }
+
+    await handleAsyncButton(submitBtn, "Đang đăng bài...", async () => {
+        try {
+            const formData = new FormData();
+            formData.append('content', contentText || "Chia sẻ hình ảnh/tài liệu");
+            formData.append('urls', JSON.stringify(directForumUrls));
+
+            const base64List = directForumPastedImages.map(img => img.base64);
+            formData.append('pasted_images', JSON.stringify(base64List));
+
+            directForumFiles.forEach(f => formData.append('files', f));
+
+            const res = await fetch(`${window.location.origin}/api/forum/create`, {
+                method: 'POST',
+                headers: { 'ngrok-skip-browser-warning': 'true' },
+                body: formData
+            });
+            const data = await res.json();
+
+            if (!res.ok) {
+                alert(data.detail || data.message || "Không thể đăng bài lên diễn đàn.");
+                return;
+            }
+
+            showToast("Đã đăng bài lên Diễn đàn cộng đồng thành công!", "fa-solid fa-circle-check");
+
+            if (data.post) {
+                cachedForumData.unshift(data.post);
+                localStorage.setItem('factai_forum_cache', JSON.stringify(cachedForumData));
+            } else {
+                await fetchForumData(true);
+            }
+
+            contentEl.value = '';
+            directForumFiles = [];
+            directForumUrls = [];
+            directForumPastedImages = [];
+            renderDirectForumPreviews();
+            performClientSearchForum(document.getElementById('forumSearchInput')?.value.trim() || "");
+        } catch (err) {
+            showToast("Lỗi kết nối khi gửi bài lên diễn đàn!", "fa-solid fa-triangle-exclamation");
+        }
+    });
+}
+
+async function fetchForumData(forceRefresh = false) {
+    const requestSequence = ++forumFetchSequence;
+    if (!forceRefresh) {
+        try {
+            const cached = localStorage.getItem('factai_forum_cache');
+            if (cached) {
+                const parsedCache = JSON.parse(cached);
+                cachedForumData = Array.isArray(parsedCache) ? filterDeletedForumPosts(parsedCache) : [];
+                performClientSearchForum(document.getElementById('forumSearchInput')?.value.trim() || "");
+            }
+        } catch (error) {
+            cachedForumData = [];
+            console.warn('[FORUM CACHE] Could not read the cached posts:', error);
+        }
+    }
+
+    try {
+        const res = await fetch(`${window.location.origin}/api/forum`, {
+            headers: { 'ngrok-skip-browser-warning': 'true' },
+            cache: 'no-store'
+        });
+        if (!res.ok) {
+            const errorData = await res.json().catch(() => ({}));
+            throw new Error(errorData.detail || errorData.message || `Không thể tải diễn đàn (HTTP ${res.status}).`);
+        }
+        const data = await res.json();
+        if (!Array.isArray(data)) throw new Error("Dữ liệu diễn đàn nhận được không đúng định dạng.");
+        if (requestSequence !== forumFetchSequence) return cachedForumData;
+        cachedForumData = filterDeletedForumPosts(data);
+        performClientSearchForum(document.getElementById('forumSearchInput')?.value.trim() || "");
+        persistForumCache();
+        return cachedForumData;
+    } catch (error) {
+        console.error('[FORUM] Could not refresh forum posts:', error);
+        if (document.getElementById('forumModal')?.style.display === 'flex') {
+            showToast(error.message || "Không thể tải dữ liệu diễn đàn mới nhất.", "fa-solid fa-triangle-exclamation");
+        }
+    }
+    return cachedForumData;
+}
+
+function openForumModal() {
+    const input = document.getElementById('forumSearchInput');
+    if (input) input.value = '';
+    forumVisibleCount = PAGE_STEP;
+    currentForumFilter = "ALL";
+    const filterBar = document.getElementById('forumFilterBar');
+    if (filterBar) {
+        filterBar.querySelectorAll('.filter-badge-btn, .pill-filter-item').forEach(btn => {
+            btn.classList.toggle('active', btn.getAttribute('data-verdict') === 'ALL');
+        });
+    }
+    document.getElementById('forumModal').style.display = 'flex';
+    fetchForumData(true);
+    if (forumRefreshTimer !== null) clearInterval(forumRefreshTimer);
+    forumRefreshTimer = setInterval(() => {
+        if (document.getElementById('forumModal')?.style.display === 'flex') fetchForumData(true);
+    }, 15000);
+}
+
+function closeForumModal() {
+    document.getElementById('forumModal').style.display = 'none';
+    if (forumRefreshTimer !== null) clearInterval(forumRefreshTimer);
+    forumRefreshTimer = null;
+}
+
+function setForumFilter(verdictTag, btnEl) {
+    currentForumFilter = verdictTag;
+    const filterBar = document.getElementById('forumFilterBar');
+    if (filterBar) {
+        filterBar.querySelectorAll('.filter-badge-btn, .pill-filter-item').forEach(btn => btn.classList.remove('active'));
+    }
+    if (btnEl) {
+        btnEl.classList.add('active');
+    } else if (filterBar) {
+        const targetBtn = filterBar.querySelector(`[data-verdict="${verdictTag}"]`);
+        if (targetBtn) targetBtn.classList.add('active');
+    }
+
+    const inputEl = document.getElementById('forumSearchInput');
+    const kw = inputEl ? inputEl.value.trim() : "";
+    performClientSearchForum(kw);
+}
+
+function performClientSearchForum(rawKw) {
+    const safeData = Array.isArray(cachedForumData) ? cachedForumData : [];
+    const cleanKw = removeVietnameseTones(rawKw);
+    const tokens = cleanKw.split(/\s+/).filter(Boolean);
+
+    const filtered = safeData.filter(item => {
+        try {
+            return matchRecordMultiField(item, tokens, cleanKw, currentForumFilter);
+        } catch (ex) {
+            console.warn("[FORUM FILTER ERROR]", ex);
+            return false;
+        }
+    });
+    renderForumList(filtered, rawKw);
+}
+
+const debouncedSearchForum = debounce((inputEl) => {
+    performClientSearchForum(inputEl.value.trim());
+}, 300);
+
+function loadMoreForumPosts() {
+    forumVisibleCount += PAGE_STEP;
+    const input = document.getElementById('forumSearchInput');
+    const kw = input ? input.value.trim() : "";
+    performClientSearchForum(kw);
+}
+
+function renderForumList(forumPosts, searchKeyword = "") {
+    const container = document.getElementById('forumListContainer');
+    if (!container) return;
+
+    try {
+        if (!forumPosts || forumPosts.length === 0) {
+            if (searchKeyword || currentForumFilter !== "ALL") {
+                container.innerHTML = `
+                    <div style="text-align:center; color:var(--text-secondary); padding:36px;">
+                        <i class="fa-solid fa-magnifying-glass" style="font-size:2rem; margin-bottom:10px; display:block; opacity:0.35;"></i>
+                        Không tìm thấy bài viết nào khớp với từ khóa "<strong>${escapeHtml(searchKeyword)}</strong>" hoặc bộ lọc "${escapeHtml(currentForumFilter)}".
+                    </div>`;
+            } else {
+                container.innerHTML = `
+                    <div style="text-align:center; color:var(--text-secondary); padding:36px;">
+                        <i class="fa-solid fa-users" style="font-size:2.2rem; margin-bottom:10px; display:block; opacity:0.35;"></i>
+                        Chưa có bài viết nào trên Diễn đàn. Hãy là người đầu tiên chia sẻ thông tin ở khung đăng bài phía dưới!
+                    </div>`;
+            }
+            return;
+        }
+
+        const itemsToShow = forumPosts.slice(0, forumVisibleCount);
+        const hasMore = forumPosts.length > forumVisibleCount;
+
+        const renderedCards = itemsToShow.map((item, idx) => {
+            try {
+                if (!item || typeof item !== 'object') return '';
+
+                const authorName = item.username || item.author_name || "Thành viên";
+                const sourcesArr = Array.isArray(item.sources_verified) ? item.sources_verified : [];
+                const countSources = sourcesArr.length;
+
+                const rawContent = cleanHistoryQueryText(item.query || item.query_input || item.content || "");
+                const cleanContent = rawContent ? rawContent.trim().replace(/^\s+/, '') : '';
+                const agrees = parseInt(item.agree_count) || 0;
+                const disagrees = parseInt(item.disagree_count) || 0;
+                const commentsArr = Array.isArray(item.comments) ? item.comments : [];
+                const commentsCount = commentsArr.length;
+
+                const meta = extractClientVerdictAndScore(item) || {
+                    verdict: "CHƯA THỂ XÁC ĐỊNH",
+                    badge: "🟡",
+                    cssClass: "verdict-chuaxacdinh",
+                    score: null,
+                    display_score: "Chưa chấm điểm"
+                };
+
+                const safeId = escapeHtml(String(item.id || idx));
+                const isAuthor = currentUser && currentUser.id === item.user_id;
+                let unshareBtnHtml = '';
+                if (isAuthor) {
+                    unshareBtnHtml = `
+                        <button type="button" class="forum-unshare-btn" onclick="unshareForumPost('${item.id}', event)" title="Gỡ bài viết này khỏi Diễn đàn">
+                            <i class="fa-solid fa-ban"></i> <span>Gỡ bài</span>
+                        </button>
+                    `;
+                }
+                if (currentUser && (currentUser.is_admin || isAdminMode)) {
+                    unshareBtnHtml += `
+                        <button type="button" class="forum-unshare-btn" onclick="adminDeleteForumPost('${safeId}', event)" title="Gỡ bài viết với quyền quản trị">
+                            <i class="fa-solid fa-trash-can"></i> <span>Gỡ bài (Admin)</span>
+                        </button>
+                    `;
+                }
+
+                let mediaBadge = '';
+                const mediaArr = Array.isArray(item.media) ? item.media : (item.media ? [item.media] : []);
+                const mediaCount = mediaArr.length;
+                const hasAudio = mediaArr.some(m => m && m.type === 'audio');
+                const hasVideo = mediaArr.some(m => m && m.type === 'video');
+                if (mediaCount > 0) {
+                    let extraIcons = '';
+                    if (hasVideo) extraIcons += `<i class="fa-solid fa-video" style="margin-left:4px;"></i>`;
+                    if (hasAudio) extraIcons += `<i class="fa-solid fa-microphone-lines" style="margin-left:4px;"></i>`;
+                    mediaBadge = `<span style="background:rgba(99,102,241,0.14); color:var(--accent-indigo); padding:2px 8px; border-radius:6px; font-weight:700; font-size:0.72rem;"><i class="fa-solid fa-paperclip"></i> ${mediaCount} tệp${extraIcons}</span>`;
+                }
+
+                const timestamp = item.timestamp || item.created_at || '--';
+                return `
+                <div class="history-item-card" data-post-id="${safeId}" id="forum-card-${safeId}">
+                    <div class="history-card-header">
+                        <div style="display:flex; align-items:center; gap:6px;">
+                            <span class="comment-author-badge" style="font-size:0.82rem;"><i class="fa-solid fa-circle-user"></i> ${escapeHtml(authorName)}</span>
+                            <span>&#8226; <i class="fa-regular fa-clock"></i> ${escapeHtml(timestamp)}</span>
+                        </div>
+                        <div class="history-card-badges">
+                            ${unshareBtnHtml}
+                            <button type="button" class="forum-report-btn" onclick="openReportModal('${safeId}', event)" title="Báo cáo bài viết này có nội dung vi phạm">
+                                <i class="fa-solid fa-flag"></i> <span>Báo cáo</span>
+                            </button>
+                            ${mediaBadge}
+                            <span style="background:rgba(6,182,212,0.1); color:var(--accent-cyan); padding:2px 8px; border-radius:6px; font-weight:700; font-size:0.72rem;">
+                                <i class="fa-solid fa-link"></i> ${countSources} nguồn
+                            </span>
+                        </div>
+                    </div>
+
+                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:2px;">
+                        <span class="verdict-badge ${meta.cssClass}">${meta.badge} ${escapeHtml(meta.verdict)}</span>
+                        <span class="credibility-score-banner"><i class="fa-solid fa-star" style="color:#fbbf24;"></i> Thang điểm: <strong>${escapeHtml(String(meta.display_score))}</strong></span>
+                    </div>
+
+                    <div class="history-query-quote" onclick="openReportDetailFromForumDirect('${safeId}')">${escapeHtml(cleanContent)}</div>
+
+                    <div class="history-card-footer">
+                        <div style="display:flex; gap:14px; font-size:0.82rem; font-weight:700;">
+                            <span style="color:#10b981; cursor:pointer;" onclick="voteReport('${safeId}', 'agree', this, event)" title="Đồng ý">
+                                <i class="fa-solid fa-thumbs-up"></i> <span id="count-agree-${safeId}">${agrees}</span>
+                            </span>
+                            <span style="color:#ef4444; cursor:pointer;" onclick="voteReport('${safeId}', 'disagree', this, event)" title="Không đồng ý">
+                                <i class="fa-solid fa-thumbs-down"></i> <span id="count-disagree-${safeId}">${disagrees}</span>
+                            </span>
+                            <span style="color:var(--accent-cyan); cursor:pointer;" onclick="toggleForumCardComments('${safeId}', event)" title="Xem ý kiến thảo luận">
+                                <i class="fa-solid fa-comment-dots"></i> <span id="count-cmt-${safeId}">${commentsCount}</span>
+                            </span>
+                        </div>
+                        <div style="display:flex; gap:6px;">
+                            <button type="button" class="history-view-detail-btn" onclick="toggleForumCardComments('${safeId}', event)" style="background:rgba(99,102,241,0.1); border-color:var(--border-indigo); color:var(--accent-indigo);">
+                                <i class="fa-solid fa-comment-dots"></i> <span>Ý kiến</span>
+                            </button>
+                            <button type="button" class="history-view-detail-btn" onclick="openReportDetailFromForumDirect('${safeId}')">
+                                <i class="fa-solid fa-file-lines"></i> <span>Xem báo cáo</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="comments-drawer forum-inline-drawer" id="forum-card-drawer-${safeId}" onclick="event.stopPropagation()">
+                        <div class="comments-list" id="forum-card-comments-${safeId}">
+                            ${renderCommentsItemsHTML(commentsArr, safeId)}
+                        </div>
+                        <div class="comment-input-row">
+                            <input type="text" class="comment-input" id="forum-card-input-${safeId}" placeholder="Nêu ý kiến góp ý của bạn về bài viết này..." onkeydown="if(event.key==='Enter') handleOpinionSubmit('${safeId}', event)">
+                            <label class="comment-attach-btn" title="Đính kèm ảnh, video hoặc tệp">
+                                <i class="fa-solid fa-paperclip"></i>
+                                <input class="comment-media-input" type="file" multiple accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xlsx,.xls,.txt,.csv" aria-label="Đính kèm ảnh, video hoặc tệp">
+                            </label>
+                            <button type="button" class="comment-send-btn" onclick="handleOpinionSubmit('${safeId}', event)">
+                                <i class="fa-solid fa-paper-plane"></i> <span>Gửi</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            `;
+            } catch (itemErr) {
+                console.warn("[FORUM RENDER ITEM ERROR]", itemErr);
+                return '';
+            }
+        }).filter(Boolean).join('');
+
+        container.innerHTML = `<div class="history-list">${renderedCards}</div>` + (hasMore ? `
+            <button type="button" class="load-more-btn" onclick="loadMoreForumPosts()">
+                <i class="fa-solid fa-angles-down"></i> <span>Xem thêm bài viết (${forumPosts.length - forumVisibleCount} bài còn lại)</span>
+            </button>
+        ` : '');
+
+    } catch (renderErr) {
+        console.error("[FORUM RENDER CRITICAL ERROR]", renderErr);
+        container.innerHTML = `
+            <div style="text-align:center; color:var(--text-secondary); padding:36px;">
+                <i class="fa-solid fa-triangle-exclamation" style="font-size:2rem; margin-bottom:10px; display:block; color:#f59e0b; opacity:0.6;"></i>
+                <p style="font-size:0.88rem; margin-bottom:8px;">Không thể hiển thị danh sách Diễn đàn do dữ liệu bất thường.</p>
+                <button type="button" onclick="fetchForumData(true)" style="padding:6px 16px; background:var(--bg-card); border:1px solid var(--border-highlight); color:var(--accent-cyan); border-radius:8px; cursor:pointer; font-weight:700; font-size:0.82rem;">
+                    <i class="fa-solid fa-rotate-right"></i> Tải lại danh sách
+                </button>
+            </div>
+        `;
+    }
+}
+
+function toggleForumCardComments(postId, event) {
+    if (event) event.stopPropagation();
+    activeForumPostId = postId;
+    const drawer = document.getElementById(`forum-card-drawer-${postId}`);
+    if (!drawer) return;
+    drawer.style.display = drawer.style.display === 'block' ? 'none' : 'block';
+    if (drawer.style.display === 'block') {
+        const input = document.getElementById(`forum-card-input-${postId}`);
+        if (input && window.innerWidth > 768) input.focus();
+    }
+}
+
+async function handleOpinionSubmit(postId, event) {
+    if (event) event.stopPropagation();
+    activeForumPostId = postId;
+
+    let inputEl = null;
+    let sendBtnEl = null;
+    let drawerEl = null;
+    if (event && event.target) {
+        drawerEl = event.target.closest('.comments-drawer');
+        if (drawerEl) {
+            inputEl = drawerEl.querySelector('.comment-input');
+            sendBtnEl = drawerEl.querySelector('.comment-send-btn');
+        }
+    }
+    if (!inputEl) {
+        inputEl = document.getElementById(`forum-card-input-${postId}`) ||
+                  document.getElementById(`modal-comment-input-${postId}`) ||
+                  document.getElementById(`comment-input-${postId}`);
+    }
+
+    if (!inputEl) return;
+    const text = inputEl.value.trim();
+    const mediaInput = drawerEl?.querySelector('.comment-media-input');
+    const selectedFiles = Array.from(mediaInput?.files || []);
+    if (!text && !selectedFiles.length) {
+        showToast("Vui lòng nhập nội dung ý kiến đóng góp!", "fa-solid fa-circle-exclamation");
+        return;
+    }
+
+    await handleAsyncButton(sendBtnEl, "...", async () => {
+        const authorName = currentUser ? (currentUser.fullname || currentUser.username) : "Khách";
+        const currentUserId = currentUser ? currentUser.id : null;
+        const now = new Date();
+        const timeStr = now.getFullYear() + '-' +
+            String(now.getMonth() + 1).padStart(2, '0') + '-' +
+            String(now.getDate()).padStart(2, '0') + ' ' +
+            String(now.getHours()).padStart(2, '0') + ':' +
+            String(now.getMinutes()).padStart(2, '0') + ':' +
+            String(now.getSeconds()).padStart(2, '0');
+
+        const tempCmtId = `cmt_${Date.now()}`;
+        const newCmt = {
+            id: tempCmtId,
+            user_id: currentUserId,
+            username: authorName,
+            timestamp: timeStr,
+            text: text,
+            media: []
+        };
+
+        const newCmtEl = document.createElement('div');
+        newCmtEl.className = 'comment-item';
+        newCmtEl.id = `comment-item-${tempCmtId}`;
+        newCmtEl.innerHTML = `
+            <div class="comment-header">
+                <span class="comment-author-badge"><i class="fa-solid fa-circle-user"></i> ${escapeHtml(authorName)}</span>
+                <div class="comment-actions">
+                    <span style="font-size:0.7rem; color:var(--text-secondary); margin-right:4px;">${timeStr}</span>
+                    <button type="button" class="comment-action-btn comment-delete-btn" onclick="deleteForumCommentAction('${tempCmtId}', '${postId}', event)" title="Xóa bình luận này">
+                        <i class="fa-solid fa-trash-can"></i> <span>Xóa</span>
+                    </button>
+                </div>
+            </div>
+            ${text ? `<div class="comment-content-text">${renderCommentTextHTML(text)}</div>` : ''}
+        `;
+
+        const cardListContainer = document.getElementById(`forum-card-comments-${postId}`);
+        const modalListContainer = document.getElementById(`modal-comments-list-${postId}`) || document.getElementById(`comments-list-${postId}`);
+
+        [cardListContainer, modalListContainer].forEach(container => {
+            if (container) {
+                const placeholder = container.querySelector('#no-cmt-placeholder');
+                if (placeholder) placeholder.remove();
+                container.appendChild(newCmtEl.cloneNode(true));
+                container.scrollTop = container.scrollHeight;
+            }
+        });
+
+        inputEl.value = '';
+        if (mediaInput) mediaInput.value = '';
+
+        const countBadges = document.querySelectorAll(`[id="count-cmt-${postId}"]`);
+        countBadges.forEach(b => {
+            let current = parseInt(b.textContent) || 0;
+            b.textContent = current + 1;
+        });
+
+        const targetPost = cachedForumData.find(p => p.id === postId);
+        if (targetPost) {
+            if (!targetPost.comments) targetPost.comments = [];
+            targetPost.comments.push(newCmt);
+            localStorage.setItem('factai_forum_cache', JSON.stringify(cachedForumData));
+        }
+
+        const rollbackOptimisticComment = () => {
+            document.querySelectorAll(`[id="comment-item-${tempCmtId}"]`).forEach(element => element.remove());
+            document.querySelectorAll(`[id="count-cmt-${postId}"]`).forEach(badge => {
+                badge.textContent = Math.max(0, (parseInt(badge.textContent) || 0) - 1);
+            });
+            const post = cachedForumData.find(item => item.id === postId);
+            if (post) {
+                post.comments = (post.comments || []).filter(comment => comment.id !== tempCmtId);
+                localStorage.setItem('factai_forum_cache', JSON.stringify(cachedForumData));
+            }
+        };
+        try {
+            const formData = new FormData();
+            formData.append('text', text);
+            selectedFiles.forEach(file => formData.append('files', file));
+            const res = await fetch(`${window.location.origin}/api/forum/${encodeURIComponent(postId)}/comment-with-media`, {
+                method: 'POST',
+                headers: { 'ngrok-skip-browser-warning': 'true' },
+                body: formData
+            });
+            if (res.ok) {
+                const data = await res.json();
+                if (data.comment && data.comment.id) {
+                    const createdId = data.comment.id;
+                    const renderedItems = document.querySelectorAll(`[id="comment-item-${tempCmtId}"]`);
+                    renderedItems.forEach(itemEl => {
+                        itemEl.id = `comment-item-${createdId}`;
+                        const contentEl = itemEl.querySelector('.comment-content-text');
+                        if (contentEl && data.comment.text) contentEl.innerHTML = renderCommentTextHTML(data.comment.text);
+                        const mediaHtml = renderMediaItemsHTML(data.comment.media);
+                        if (mediaHtml) itemEl.insertAdjacentHTML('beforeend', mediaHtml);
+                        const delBtn = itemEl.querySelector('.comment-delete-btn');
+                        if (delBtn) {
+                            delBtn.setAttribute('onclick', `deleteForumCommentAction('${createdId}', '${postId}', event)`);
+                        }
+                    });
+                    const targetPost = cachedForumData.find(p => p.id === postId);
+                    if (targetPost) {
+                        targetPost.comments = (targetPost.comments || []).filter(comment => comment.id !== tempCmtId);
+                        targetPost.comments.push(data.comment);
+                        localStorage.setItem('factai_forum_cache', JSON.stringify(cachedForumData));
+                    }
+                } else {
+                    rollbackOptimisticComment();
+                    showToast("Bình luận chưa được lưu. Vui lòng thử lại.", "fa-solid fa-triangle-exclamation");
+                    return;
+                }
+                showToast("Ý kiến thảo luận của bạn đã được ghi nhận!", "fa-solid fa-circle-check");
+            } else {
+                const errorData = await res.json().catch(() => ({}));
+                rollbackOptimisticComment();
+                showToast(errorData.detail || "Không thể gửi bình luận.", "fa-solid fa-triangle-exclamation");
+            }
+        } catch (err) {
+            rollbackOptimisticComment();
+            showToast("Không thể kết nối để gửi bình luận.", "fa-solid fa-triangle-exclamation");
+        }
+    });
+}
+
+async function adminDeleteForumPost(postId, event) {
+    if (event) event.stopPropagation();
+    if (!isAdminMode) return;
+
+    const reasonInput = prompt('Nhập lý do gỡ bài viết (bắt buộc):');
+    if (reasonInput === null) return;
+    const reason = reasonInput.trim();
+    if (!reason) {
+        showToast('Vui lòng nhập lý do gỡ bài viết.', 'fa-solid fa-triangle-exclamation');
+        return;
+    }
+    if (reason.length > 1000) {
+        showToast('Lý do gỡ bài viết không được vượt quá 1000 ký tự.', 'fa-solid fa-triangle-exclamation');
+        return;
+    }
+    if (!confirm('Quản trị viên: Bài viết sẽ bị xóa khỏi diễn đàn và tác giả sẽ nhận thông báo kèm lý do. Tiếp tục?')) return;
+
+    try {
+        const response = await fetch(`${window.location.origin}/api/admin/posts/${encodeURIComponent(postId)}`, {
+            method: 'DELETE',
+            headers: {
+                'Content-Type': 'application/json',
+                'ngrok-skip-browser-warning': 'true'
+            },
+            body: JSON.stringify({ reason }),
+            cache: 'no-store'
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.detail || 'Không thể xóa bài viết.');
+        markClientDeleted(deletedForumPostIds, postId);
+        markClientDeleted(deletedForumPostIds, cachedForumData.find(post => String(post.id) === String(postId))?.origin_report_id);
+        forumFetchSequence++;
+        adminReportsFetchSequence++;
+        cachedAdminReports = cachedAdminReports.filter(post =>
+            String(post.post_id || post.id) !== String(postId)
+        );
+        const reportCard = document.getElementById(`admin-report-card-${postId}`);
+        if (reportCard) reportCard.remove();
+        const statCountEl = document.getElementById('adminStatReportedCount');
+        if (statCountEl) statCountEl.textContent = cachedAdminReports.length;
+        cachedForumData = filterDeletedForumPosts(cachedForumData);
+        persistForumCache();
+        performClientSearchForum(document.getElementById('forumSearchInput')?.value.trim() || '');
+        showToast('Đã xóa bài viết khỏi diễn đàn.', 'fa-solid fa-trash-can');
+    } catch (error) {
+        showToast(error.message || 'Không thể xóa bài viết.', 'fa-solid fa-triangle-exclamation');
+        await fetchForumData(true);
+    }
+}
+
+async function unshareForumPost(postId, event) {
+    if (event) event.stopPropagation();
+    if (!currentUser) return;
+
+    const confirmed = confirm("Bạn có chắc chắn muốn gỡ bài kiểm duyệt này khỏi Diễn đàn cộng đồng?");
+    if (!confirmed) return;
+
+    const btnEl = event.currentTarget;
+    await handleAsyncButton(btnEl, "Đang gỡ...", async () => {
+        try {
+            const res = await fetch(`${window.location.origin}/api/forum/${postId}/unshare`, {
+                method: 'POST',
+                headers: { 'ngrok-skip-browser-warning': 'true' }
+            });
+            const data = await res.json();
+            if (res.ok) {
+                markClientDeleted(deletedForumPostIds, postId);
+                forumFetchSequence++;
+                showToast("Đã gỡ bài kiểm duyệt khỏi Diễn đàn cộng đồng!", "fa-solid fa-circle-check");
+                cachedForumData = filterDeletedForumPosts(cachedForumData);
+                persistForumCache();
+                performClientSearchForum(document.getElementById('forumSearchInput')?.value.trim() || "");
+                await fetchHistoryData(true);
+            } else {
+                alert(data.detail || "Không thể thực hiện gỡ bài.");
+            }
+        } catch (err) {
+            showToast("Lỗi kết nối khi gỡ bài viết!", "fa-solid fa-circle-exclamation");
+        }
+    });
+}
+
+function openReportModal(postId, event) {
+    if (event) event.stopPropagation();
+    if (!currentUser) {
+        openAuthModal(() => { openReportModal(postId, null); });
+        return;
+    }
+    pendingReportPostId = postId;
+    const detailInput = document.getElementById('reportDetailText');
+    if (detailInput) detailInput.value = '';
+
+    const firstRadio = document.querySelector('input[name="reportReasonRadio"]');
+    if (firstRadio) firstRadio.checked = true;
+
+    const modal = document.getElementById('reportModal');
+    if (modal) modal.style.display = 'flex';
+}
+
+function closeReportModal() {
+    const modal = document.getElementById('reportModal');
+    if (modal) modal.style.display = 'none';
+    pendingReportPostId = null;
+}
+
+async function submitPostReport() {
+    if (!pendingReportPostId) return;
+    const selectedRadio = document.querySelector('input[name="reportReasonRadio"]:checked');
+    const reasonType = selectedRadio ? selectedRadio.value : "Vi phạm tiêu chuẩn cộng đồng";
+    const detailNotes = (document.getElementById('reportDetailText')?.value || "").trim();
+    const postId = pendingReportPostId;
+
+    const post = cachedForumData.find(p => p.id === postId);
+    if (post) {
+        post.reports_count = (post.reports_count || 0) + 1;
+        localStorage.setItem('factai_forum_cache', JSON.stringify(cachedForumData));
+    }
+    showToast("Đã ghi nhận báo cáo vi phạm thành công!", "fa-solid fa-flag");
+    closeReportModal();
+    performClientSearchForum(document.getElementById('forumSearchInput')?.value.trim() || "");
+
+    try {
+        await fetch(`${window.location.origin}/api/forum/posts/${encodeURIComponent(postId)}/report`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' },
+            body: JSON.stringify({
+                reason: reasonType,
+                notes: detailNotes
+            })
+        });
+    } catch (err) {}
+}
+
+function openCommentReportModal(commentId, event) {
+    if (event) event.stopPropagation();
+    pendingReportCommentId = commentId;
+    const detailInput = document.getElementById('commentReportDetailText');
+    if (detailInput) detailInput.value = '';
+    const firstRadio = document.querySelector('input[name="commentReportReasonRadio"]');
+    if (firstRadio) firstRadio.checked = true;
+    document.getElementById('commentReportModal').style.display = 'flex';
+}
+
+function closeCommentReportModal() {
+    document.getElementById('commentReportModal').style.display = 'none';
+    pendingReportCommentId = null;
+}
+
+async function submitCommentReportAction() {
+    if (!pendingReportCommentId) return;
+    const selectedRadio = document.querySelector('input[name="commentReportReasonRadio"]:checked');
+    const reasonType = selectedRadio ? selectedRadio.value : "Vi phạm quy chuẩn trao đổi";
+    const detailNotes = (document.getElementById('commentReportDetailText')?.value || "").trim();
+    const commentId = pendingReportCommentId;
+
+    closeCommentReportModal();
+    showToast("Đã ghi nhận báo cáo vi phạm bình luận!", "fa-solid fa-flag");
+
+    try {
+        await fetch(`${window.location.origin}/api/forum/comments/${encodeURIComponent(commentId)}/report`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' },
+            body: JSON.stringify({ reason: reasonType, notes: detailNotes })
+        });
+    } catch (err) {}
+}
+
+async function deleteForumCommentAction(commentId, postId, event) {
+    if (event) event.stopPropagation();
+    if (!currentUser) {
+        openAuthModal();
+        return;
+    }
+    const confirmed = confirm("Bạn có chắc chắn muốn xóa bình luận này không?");
+    if (!confirmed) return;
+
+    const postBeforeDelete = postId
+        ? cachedForumData.find(post => String(post.id) === String(postId))
+        : null;
+    const removedComment = postBeforeDelete?.comments?.find(comment =>
+        String(comment.id) === String(commentId)
+    );
+    markClientDeleted(deletedForumCommentIds, commentId);
+    forumFetchSequence++;
+    const commentEls = document.querySelectorAll(`[id="comment-item-${commentId}"]`);
+    commentEls.forEach(el => {
+        el.style.opacity = '0';
+        el.style.transform = 'scale(0.95)';
+        el.style.transition = 'all 0.2s ease';
+        setTimeout(() => el.remove(), 210);
+    });
+
+    if (postId) {
+        const countBadges = document.querySelectorAll(`[id="count-cmt-${postId}"]`);
+        countBadges.forEach(b => {
+            let cur = parseInt(b.textContent) || 0;
+            if (cur > 0) b.textContent = cur - 1;
+        });
+        const targetPost = cachedForumData.find(p => String(p.id) === String(postId));
+        if (targetPost && targetPost.comments) {
+            targetPost.comments = targetPost.comments.filter(c => String(c.id) !== String(commentId));
+            persistForumCache();
+        }
+    }
+
+    try {
+        const response = await fetch(`${window.location.origin}/api/forum/comments/${encodeURIComponent(commentId)}`, {
+            method: 'DELETE',
+            headers: { 'ngrok-skip-browser-warning': 'true' },
+            cache: 'no-store'
+        });
+        if (!response.ok) {
+            const errorData = await response.json().catch(() => ({}));
+            throw new Error(errorData.detail || errorData.message || `Không thể xóa bình luận (HTTP ${response.status}).`);
+        }
+        showToast("Đã xóa bình luận thành công!", "fa-solid fa-trash-can");
+    } catch (error) {
+        deletedForumCommentIds.delete(String(commentId));
+        if (removedComment && postBeforeDelete) {
+            const currentPost = cachedForumData.find(post => String(post.id) === String(postId));
+            if (currentPost) {
+                currentPost.comments = currentPost.comments || [];
+                if (!currentPost.comments.some(comment => String(comment.id) === String(commentId))) {
+                    currentPost.comments.push(removedComment);
+                }
+                persistForumCache();
+                performClientSearchForum(document.getElementById('forumSearchInput')?.value.trim() || "");
+            }
+        }
+        await fetchForumData(true);
+        showToast(error.message || "Không thể kết nối để xóa bình luận.", "fa-solid fa-triangle-exclamation");
+    }
+}
+
+/* ==============================================================================
+   27. HISTORY MANAGEMENT
+   ============================================================================== */
+async function fetchHistoryData(forceRefresh = false) {
+    const requestSequence = ++historyFetchSequence;
+    if (!forceRefresh) {
+        try {
+            const cacheKey = getHistoryCacheKey();
+            const cached = cacheKey ? localStorage.getItem(cacheKey) : null;
+            if (cached) {
+                const parsedCache = JSON.parse(cached);
+                cachedHistoryData = Array.isArray(parsedCache)
+                    ? parsedCache.filter(item => !isClientDeleted(deletedHistoryIds, item.id))
+                    : [];
+                performClientSearchHistory(document.getElementById('historySearchInput')?.value.trim() || "");
+            }
+        } catch (error) {
+            cachedHistoryData = [];
+            console.warn('[HISTORY CACHE] Could not read cached history:', error);
+        }
+    }
+
+    if (!currentUser) {
+        cachedHistoryData = [];
+        renderHistoryList([]);
+        return [];
+    }
+
+    try {
+        const res = await fetch(`${window.location.origin}/api/history`, {
+            headers: { 'ngrok-skip-browser-warning': 'true' },
+            cache: 'no-store'
+        });
+        if (!res.ok) {
+            const errorData = await res.json().catch(() => ({}));
+            throw new Error(errorData.detail || errorData.message || `Không thể tải lịch sử (HTTP ${res.status}).`);
+        }
+        const data = await res.json();
+        if (!Array.isArray(data)) throw new Error("Dữ liệu lịch sử nhận được không đúng định dạng.");
+        if (requestSequence !== historyFetchSequence) return cachedHistoryData;
+        cachedHistoryData = data.filter(item => !isClientDeleted(deletedHistoryIds, item.id));
+        persistHistoryCache();
+        performClientSearchHistory(document.getElementById('historySearchInput')?.value.trim() || "");
+        return cachedHistoryData;
+    } catch (error) {
+        console.error('[HISTORY] Could not refresh history:', error);
+        if (document.getElementById('historyModal')?.style.display === 'flex') {
+            showToast(error.message || "Không thể tải lịch sử mới nhất.", "fa-solid fa-triangle-exclamation");
+        }
+    }
+    return cachedHistoryData;
+}
+
+function openHistoryModal() {
+    const searchInput = document.getElementById('historySearchInput');
+    if (searchInput) searchInput.value = '';
+    historyVisibleCount = PAGE_STEP;
+    currentHistoryFilter = "ALL";
+    const filterBar = document.getElementById('historyFilterBar');
+    if (filterBar) {
+        filterBar.querySelectorAll('.filter-badge-btn, .pill-filter-item').forEach(btn => {
+            btn.classList.toggle('active', btn.getAttribute('data-verdict') === 'ALL');
+        });
+    }
+    document.getElementById('historyModal').style.display = 'flex';
+    fetchHistoryData(true);
+    if (historyRefreshTimer !== null) clearInterval(historyRefreshTimer);
+    historyRefreshTimer = setInterval(() => {
+        if (document.getElementById('historyModal')?.style.display === 'flex') fetchHistoryData(true);
+    }, 15000);
+}
+
+function closeHistoryModal() {
+    document.getElementById('historyModal').style.display = 'none';
+    if (historyRefreshTimer !== null) clearInterval(historyRefreshTimer);
+    historyRefreshTimer = null;
+}
+
+function setHistoryFilter(verdictTag, btnEl) {
+    currentHistoryFilter = verdictTag;
+    const filterBar = document.getElementById('historyFilterBar');
+    if (filterBar) {
+        filterBar.querySelectorAll('.filter-badge-btn, .pill-filter-item').forEach(btn => btn.classList.remove('active'));
+    }
+    if (btnEl) {
+        btnEl.classList.add('active');
+    } else if (filterBar) {
+        const targetBtn = filterBar.querySelector(`[data-verdict="${verdictTag}"]`);
+        if (targetBtn) targetBtn.classList.add('active');
+    }
+
+    const inputEl = document.getElementById('historySearchInput');
+    const kw = inputEl ? inputEl.value.trim() : "";
+    performClientSearchHistory(kw);
+}
+
+function performClientSearchHistory(rawKw) {
+    const safeData = Array.isArray(cachedHistoryData) ? cachedHistoryData : [];
+    const cleanKw = removeVietnameseTones(rawKw);
+    const tokens = cleanKw.split(/\s+/).filter(Boolean);
+
+    const filtered = safeData.filter(item => {
+        try {
+            return matchRecordMultiField(item, tokens, cleanKw, currentHistoryFilter);
+        } catch (ex) {
+            return false;
+        }
+    });
+    renderHistoryList(filtered, rawKw);
+}
+
+const debouncedSearchHistory = debounce((inputEl) => {
+    performClientSearchHistory(inputEl.value.trim());
+}, 300);
+
+function loadMoreHistoryPosts() {
+    historyVisibleCount += PAGE_STEP;
+    const input = document.getElementById('historySearchInput');
+    const kw = input ? input.value.trim() : "";
+    performClientSearchHistory(kw);
+}
+
+function renderHistoryStatusBadge(status) {
+    if (status === 'PROCESSING' || status === 'Đang generate') {
+        return `<span class="status-badge status-badge-generating"><i class="fa-solid fa-spinner fa-spin"></i> ⏳ Đang xử lý...</span>`;
+    } else if (status === 'ERROR' || status === 'Xảy ra lỗi') {
+        return `<span class="status-badge status-badge-error"><i class="fa-solid fa-circle-exclamation"></i> 🔴 Xảy ra lỗi</span>`;
+    } else if (status === 'STOPPED' || status === 'CANCELLED') {
+        return `<span class="status-badge status-badge-stopped"><i class="fa-solid fa-hand"></i> 🛑 Đã dừng tạo</span>`;
+    }
+    return `<span class="status-badge status-badge-completed"><i class="fa-solid fa-circle-check"></i> 🟢 Đã hoàn thành</span>`;
+}
+
+function renderHistoryList(historyData, searchKeyword = "") {
+    const container = document.getElementById('historyListContainer');
+    if (!container) return;
+
+    try {
+        if (!historyData || historyData.length === 0) {
+            if (searchKeyword || currentHistoryFilter !== "ALL") {
+                container.innerHTML = `
+                    <div style="text-align:center; color:var(--text-secondary); padding:36px;">
+                        <i class="fa-solid fa-magnifying-glass" style="font-size:2rem; margin-bottom:10px; display:block; opacity:0.35;"></i>
+                        Không tìm thấy bài kiểm duyệt nào khớp với từ khóa "<strong>${escapeHtml(searchKeyword)}</strong>" hoặc bộ lọc "${escapeHtml(currentHistoryFilter)}".
+                    </div>`;
+            } else {
+                container.innerHTML = `
+                    <div style="text-align:center; color:var(--text-secondary); padding:36px;">
+                        <i class="fa-regular fa-folder-open" style="font-size:2.2rem; margin-bottom:10px; display:block; opacity:0.35;"></i>
+                        Bạn chưa có bài kiểm duyệt cá nhân nào. Hãy gửi nội dung kiểm duyệt để lưu vào nhật ký!
+                    </div>`;
+            }
+            return;
+        }
+
+        const itemsToShow = historyData.slice(0, historyVisibleCount);
+        const hasMore = historyData.length > historyVisibleCount;
+
+        const renderedCards = itemsToShow.map((item, idx) => {
+            try {
+                if (!item || typeof item !== 'object') return '';
+                const safeId = escapeHtml(String(item.id || idx));
+
+                const sourcesArr = Array.isArray(item.sources_verified) ? item.sources_verified : [];
+                const countSources = sourcesArr.length;
+
+                const rawContent = cleanHistoryQueryText(item.query || item.query_input || "");
+                const cleanContent = rawContent ? rawContent.trim().replace(/^\s+/, '') : '';
+
+                const mediaArr = Array.isArray(item.media) ? item.media : (item.media ? [item.media] : []);
+                const mediaCount = mediaArr.length;
+                const hasAudio = mediaArr.some(m => m && m.type === 'audio');
+                const hasVideo = mediaArr.some(m => m && m.type === 'video');
+
+                let mediaBadge = '';
+                if (mediaCount > 0) {
+                    let extraIcons = '';
+                    if (hasVideo) extraIcons += `<i class="fa-solid fa-video" style="margin-left:4px;"></i>`;
+                    if (hasAudio) extraIcons += `<i class="fa-solid fa-microphone-lines" style="margin-left:4px;"></i>`;
+                    mediaBadge = `<span style="background:rgba(99,102,241,0.14); color:var(--accent-indigo); padding:2px 8px; border-radius:6px; font-weight:700; font-size:0.72rem;"><i class="fa-solid fa-paperclip"></i> ${mediaCount} tệp${extraIcons}</span>`;
+                }
+
+                const statusBadgeHtml = renderHistoryStatusBadge(item.status);
+                const isShared = item.is_public === true;
+                const isGroupB = isGroupBContent(item.full_report || item.ai_analysis);
+
+                const meta = extractClientVerdictAndScore(item) || {
+                    verdict: "CHƯA THỂ XÁC ĐỊNH",
+                    badge: "🟡",
+                    cssClass: "verdict-chuaxacdinh",
+                    score: null,
+                    display_score: "Chưa chấm điểm"
+                };
+
+                let shareBtnHtml = '';
+                if (isGroupB) {
+                    shareBtnHtml = `
+                        <button type="button" class="action-icon-btn locked-btn" disabled data-tooltip="Khóa chia sẻ do nội dung riêng tư" aria-label="Khóa chia sẻ">
+                            <i class="fa-solid fa-lock"></i>
+                        </button>
+                    `;
+                } else {
+                    shareBtnHtml = `
+                        <div class="share-popover-container" onclick="event.stopPropagation()">
+                            <button type="button" class="action-icon-btn" onclick="toggleSharePopover('${safeId}', event)" data-tooltip="Chia sẻ bài kiểm duyệt" aria-label="Chia sẻ">
+                                <i class="fa-solid fa-share-nodes" style="color:var(--accent-cyan)"></i>
+                            </button>
+                            <div class="share-popover-menu" id="share-popover-${safeId}">
+                                <button type="button" class="share-popover-item" onclick="copyReportShareLink('${safeId}', event)">
+                                    <i class="fa-regular fa-copy" style="color:var(--accent-cyan)"></i>
+                                    <span>Sao chép liên kết</span>
+                                </button>
+                                <button type="button" class="share-popover-item" data-share-toggle-id="${safeId}" data-share-report-id="${safeId}" onclick="toggleShareToForum('${safeId}', event)">
+                                    <i class="${isShared ? 'fa-solid fa-ban' : 'fa-solid fa-globe'}" style="color:${isShared ? '#ef4444' : '#10b981'}"></i>
+                                    <span>${isShared ? 'Gỡ khỏi Diễn đàn' : 'Đăng lên Diễn đàn'}</span>
+                                </button>
+                            </div>
+                        </div>
+                    `;
+                }
+
+                const shareStatusTag = isShared ? `
+                    <span class="share-status-tag" style="background:rgba(16,185,129,0.14); color:#10b981; padding:2px 7px; border-radius:6px; font-weight:700; font-size:0.7rem; display:inline-flex; align-items:center; gap:4px;">
+                        <i class="fa-solid fa-bullhorn"></i> Đã chia sẻ
+                    </span>
+                ` : '';
+
+                const timestamp = item.timestamp || item.created_at || '--';
+
+                return `
+                <div class="history-item-card" id="history-card-${safeId}" onclick="openReportDetailFromHistoryDirect('${safeId}')">
+                    <div class="history-card-header">
+                        <span><i class="fa-regular fa-clock" style="color:var(--accent-cyan); margin-right:4px;"></i> ${escapeHtml(timestamp)}</span>
+                        <div class="history-card-badges">
+                            ${shareStatusTag}
+                            ${statusBadgeHtml}
+                            ${mediaBadge}
+                            <span style="background:rgba(6,182,212,0.1); color:var(--accent-cyan); padding:2px 8px; border-radius:6px; font-weight:700; font-size:0.72rem;">
+                                <i class="fa-solid fa-link"></i> ${countSources} nguồn
+                            </span>
+                            <button type="button" class="history-delete-btn" onclick="deleteHistoryCard('${safeId}', event)" title="Xóa bài kiểm duyệt này" aria-label="Xóa bản ghi">
+                                <i class="fa-regular fa-trash-can"></i>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:2px;">
+                        <span class="verdict-badge ${meta.cssClass}">${meta.badge} ${escapeHtml(meta.verdict)}</span>
+                        <span class="credibility-score-banner"><i class="fa-solid fa-star" style="color:#fbbf24;"></i> Thang điểm: <strong>${escapeHtml(String(meta.display_score))}</strong></span>
+                    </div>
+
+                    <div class="history-query-quote" title="Nội dung đầu vào">${renderUserPromptWithPills(cleanContent, item.urls)}</div>
+
+                    <div class="history-card-footer">
+                        <div style="display:flex; align-items:center; gap:6px;">
+                            ${shareBtnHtml}
+                        </div>
+                        <div class="history-view-detail-btn">
+                            <i class="fa-solid fa-eye"></i> <span>Xem chi tiết</span>
+                        </div>
+                    </div>
+                </div>
+            `;
+            } catch (itemErr) {
+                console.warn("[HISTORY RENDER ITEM ERROR]", itemErr);
+                return '';
+            }
+        }).filter(Boolean).join('');
+
+        container.innerHTML = `<div class="history-list">${renderedCards}</div>` + (hasMore ? `
+            <button type="button" class="load-more-btn" onclick="loadMoreHistoryPosts()">
+                <i class="fa-solid fa-angles-down"></i> <span>Xem thêm bài kiểm duyệt (${historyData.length - historyVisibleCount} bài còn lại)</span>
+            </button>
+        ` : '');
+
+    } catch (renderErr) {
+        console.error("[HISTORY RENDER CRITICAL ERROR]", renderErr);
+        container.innerHTML = `
+            <div style="text-align:center; color:var(--text-secondary); padding:36px;">
+                <i class="fa-solid fa-triangle-exclamation" style="font-size:2rem; margin-bottom:10px; display:block; color:#f59e0b; opacity:0.6;"></i>
+                <p style="font-size:0.88rem;">Không thể hiển thị danh sách Lịch sử do dữ liệu bất thường.</p>
+            </div>
+        `;
+    }
+}
+
+function toggleSharePopover(popoverId, event) {
+    if (event) event.stopPropagation();
+    document.querySelectorAll('.share-popover-menu.open').forEach(menu => {
+        if (menu.id !== `share-popover-${popoverId}`) menu.classList.remove('open');
+    });
+    const targetMenu = document.getElementById(`share-popover-${popoverId}`);
+    if (targetMenu) targetMenu.classList.toggle('open');
+}
+
+async function deleteHistoryCard(reportId, event) {
+    if (event) event.stopPropagation();
+    if (!currentUser) return;
+
+    const isConfirmed = confirm("Bạn có chắc chắn muốn xóa bài kiểm duyệt này khỏi nhật ký cá nhân?");
+    if (!isConfirmed) return;
+
+    const deletedItemIndex = cachedHistoryData.findIndex(item =>
+        String(item.id) === String(reportId)
+    );
+    const deletedItem = deletedItemIndex >= 0 ? cachedHistoryData[deletedItemIndex] : null;
+    markClientDeleted(deletedHistoryIds, reportId);
+    historyFetchSequence++;
+    cachedHistoryData = cachedHistoryData.filter(item => String(item.id) !== String(reportId));
+    persistHistoryCache();
+    performClientSearchHistory(document.getElementById('historySearchInput')?.value.trim() || "");
+
+    try {
+        const response = await fetch(`${window.location.origin}/api/history/${encodeURIComponent(reportId)}`, {
+            method: 'DELETE',
+            headers: { 'ngrok-skip-browser-warning': 'true' },
+            cache: 'no-store'
+        });
+        if (!response.ok) {
+            const errorData = await response.json().catch(() => ({}));
+            throw new Error(errorData.detail || errorData.message || `Không thể xóa bài kiểm duyệt (HTTP ${response.status}).`);
+        }
+
+        delete activeTaskPayloads[reportId];
+        const matchedSession = chatSessions.find(session => String(session.reportId) === String(reportId));
+        if (matchedSession) closeChatSession(matchedSession.id);
+        showToast("Đã xóa bài kiểm duyệt thành công!", "fa-solid fa-trash-can");
+    } catch (error) {
+        deletedHistoryIds.delete(String(reportId));
+        if (deletedItem && !cachedHistoryData.some(item => String(item.id) === String(reportId))) {
+            cachedHistoryData.splice(Math.min(deletedItemIndex, cachedHistoryData.length), 0, deletedItem);
+            persistHistoryCache();
+            performClientSearchHistory(document.getElementById('historySearchInput')?.value.trim() || "");
+        }
+        await fetchHistoryData(true);
+        showToast(error.message || "Không thể kết nối để xóa bài kiểm duyệt.", "fa-solid fa-triangle-exclamation");
+    }
+}
+
+function updateShareButtonUI(reportId, isPublic) {
+    const shareMenuItems = document.querySelectorAll(`[data-share-toggle-id="${reportId}"]`);
+    shareMenuItems.forEach(item => {
+        if (isPublic) {
+            item.innerHTML = `
+                <i class="fa-solid fa-ban" style="color:#ef4444"></i>
+                <span>Gỡ khỏi Diễn đàn</span>
+            `;
+        } else {
+            item.innerHTML = `
+                <i class="fa-solid fa-globe" style="color:#10b981"></i>
+                <span>Đăng lên Diễn đàn</span>
+            `;
+        }
+    });
+
+    const cardEl = document.getElementById(`history-card-${reportId}`);
+    if (cardEl) {
+        let tag = cardEl.querySelector('.share-status-tag');
+        if (isPublic) {
+            if (!tag) {
+                const badgesContainer = cardEl.querySelector('.history-card-badges');
+                if (badgesContainer) {
+                    const newTag = document.createElement('span');
+                    newTag.className = 'share-status-tag';
+                    newTag.style.cssText = 'background:rgba(16,185,129,0.14); color:#10b981; padding:2px 7px; border-radius:6px; font-weight:700; font-size:0.7rem; display:inline-flex; align-items:center; gap:4px;';
+                    newTag.innerHTML = `<i class="fa-solid fa-bullhorn"></i> Đã chia sẻ`;
+                    badgesContainer.insertBefore(newTag, badgesContainer.firstChild);
+                }
+            } else {
+                tag.style.display = 'inline-flex';
+            }
+        } else {
+            if (tag) tag.remove();
+        }
+    }
+}
+
+async function toggleShareToForum(reportId, event) {
+    if (event) {
+        event.stopPropagation();
+        event.preventDefault();
+    }
+
+    if (!currentUser) {
+        openAuthModal(() => { toggleShareToForum(reportId, null); });
+        return;
+    }
+
+    if (activeShareOperations.has(reportId)) {
+        showToast("Đang xử lý giao dịch, vui lòng chờ trong giây lát!", "fa-solid fa-clock-rotate-left");
+        return;
+    }
+
+    const item = cachedHistoryData.find(h => h.id === reportId);
+    if (item) {
+        if (item.status !== 'COMPLETED' && item.status !== 'Success') {
+            showToast("Chỉ có thể chia sẻ các bài kiểm duyệt đã hoàn tất thành công.", "fa-solid fa-triangle-exclamation");
+            return;
+        }
+        const fullReport = item.full_report || item.ai_analysis || "";
+        if (isGatekeeperContent(fullReport)) {
+            showToast("Bài viết thuộc dạng thông tin riêng tư hoặc thiếu ngữ cảnh, không đủ điều kiện chia sẻ lên Diễn đàn.", "fa-solid fa-triangle-exclamation");
+            return;
+        }
+    }
+
+    const targetButtons = document.querySelectorAll(`[data-share-report-id="${reportId}"], [data-share-toggle-id="${reportId}"]`);
+    const originalStates = [];
+
+    targetButtons.forEach(btn => {
+        originalStates.push({ btn, html: btn.innerHTML, disabled: btn.disabled });
+        btn.disabled = true;
+        btn.classList.add('btn-disabled');
+        btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> <span>Đang xử lý...</span>`;
+    });
+
+    activeShareOperations.add(reportId);
+
+    try {
+        const res = await fetch(`${window.location.origin}/api/history/${encodeURIComponent(reportId)}/share`, {
+            method: 'POST',
+            headers: { 'ngrok-skip-browser-warning': 'true' }
+        });
+        const data = await res.json();
+
+        if (res.ok && data.status === "success") {
+            const isNowPublic = (data.is_public === true);
+
+            if (item) {
+                item.is_public = isNowPublic;
+                persistHistoryCache();
+            }
+
+            updateShareButtonUI(reportId, isNowPublic);
+            showToast(data.message, isNowPublic ? "fa-solid fa-bullhorn" : "fa-solid fa-circle-check");
+
+            if (isNowPublic) {
+                await fetchForumData(true);
+            } else {
+                cachedForumData = cachedForumData.filter(p => (p.id !== reportId && p.origin_report_id !== reportId));
+                localStorage.setItem('factai_forum_cache', JSON.stringify(cachedForumData));
+                performClientSearchForum(document.getElementById('forumSearchInput')?.value.trim() || "");
+            }
+        } else {
+            const errMsg = data.detail || data.message || "Không thể thực hiện thay đổi trạng thái chia sẻ.";
+            showToast(errMsg, "fa-solid fa-triangle-exclamation");
+            targetButtons.forEach((btn, idx) => {
+                btn.disabled = originalStates[idx].disabled;
+                btn.classList.remove('btn-disabled');
+                btn.innerHTML = originalStates[idx].html;
+            });
+        }
+    } catch (err) {
+        showToast("Lỗi kết nối khi gửi yêu cầu chia sẻ bài viết!", "fa-solid fa-circle-exclamation");
+        targetButtons.forEach((btn, idx) => {
+            btn.disabled = originalStates[idx].disabled;
+            btn.classList.remove('btn-disabled');
+            btn.innerHTML = originalStates[idx].html;
+        });
+    } finally {
+        activeShareOperations.delete(reportId);
+        targetButtons.forEach(btn => {
+            btn.disabled = false;
+            btn.classList.remove('btn-disabled');
+        });
+        document.querySelectorAll('.share-popover-menu.open').forEach(m => m.classList.remove('open'));
+    }
+}
+
+async function confirmClearHistoryAndChat() {
+    const btn = document.getElementById('btnClearAllHistory');
+    const isConfirmed = confirm("Bạn có chắc chắn muốn xóa TOÀN BỘ nhật ký kiểm chứng cá nhân? (Bài đăng trên Diễn đàn vẫn được bảo toàn nguyên vẹn)");
+    if (!isConfirmed) return;
+
+    await handleAsyncButton(btn, "Đang xóa...", async () => {
+        try {
+            const res = await fetch(`${window.location.origin}/api/history`, {
+                method: 'DELETE',
+                headers: { 'ngrok-skip-browser-warning': 'true' }
+            });
+            if (res.ok) {
+                cachedHistoryData = [];
+                const historyCacheKey = getHistoryCacheKey();
+                if (historyCacheKey) localStorage.removeItem(historyCacheKey);
+                for (const key in activeTaskPayloads) delete activeTaskPayloads[key];
+
+                try {
+                    const sessionsToClose = [...chatSessions];
+                    sessionsToClose.forEach(s => closeChatSession(s.id));
+                } catch (e) {}
+
+                document.getElementById('messagesContainer').innerHTML = '';
+                renderHistoryList([]);
+                closeHistoryModal();
+                showToast("Đã xóa toàn bộ nhật ký cá nhân!", "fa-solid fa-trash-can");
+            }
+        } catch (err) {
+            showToast("Lỗi kết nối khi xóa nhật ký!");
+        }
+    });
+}
+
+/* ==============================================================================
+   28. ADMIN DASHBOARD
+   ============================================================================== */
+function openAdminDashboard() {
+    if (!isAdminMode) {
+        showToast("Bạn cần đăng nhập với quyền Quản trị viên (Master Key) để truy cập!", "fa-solid fa-lock");
+        openAuthModal();
+        return;
+    }
+    document.getElementById('adminModal').style.display = 'flex';
+    fetchAdminReportedPosts();
+    fetchAdminPosts();
+    fetchAdminUsersList();
+}
+
+function closeAdminDashboard() {
+    document.getElementById('adminModal').style.display = 'none';
+}
+
+function switchAdminTab(tabId, btnEl) {
+    document.querySelectorAll('.tab-btn.admin-tab').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('#adminModal .tab-content').forEach(c => c.classList.remove('active'));
+    if (btnEl) btnEl.classList.add('active');
+    const target = document.getElementById(tabId);
+    if (target) target.classList.add('active');
+}
+
+async function fetchAdminPosts(loadMore = false) {
+    const container = document.getElementById('adminPostsContainer');
+    const loadMoreButton = document.getElementById('btnLoadMoreAdminPosts');
+    if (!container || !isAdminMode) return;
+    if (!loadMore) {
+        cachedAdminPosts = [];
+        adminPostsOffset = 0;
+        container.innerHTML = '<div style="text-align:center; padding:28px; color:var(--text-secondary);">Đang tải bài viết Diễn đàn...</div>';
+    }
+    if (loadMoreButton) loadMoreButton.disabled = true;
+
+    try {
+        const response = await fetch(
+            `${window.location.origin}/api/admin/posts?limit=50&offset=${adminPostsOffset}`,
+            {
+                headers: { 'ngrok-skip-browser-warning': 'true' },
+                cache: 'no-store'
+            }
+        );
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.detail || data.message || "Không thể tải danh sách bài viết.");
+        if (!Array.isArray(data.items)) throw new Error("Dữ liệu bài viết nhận được không đúng định dạng.");
+        cachedAdminPosts = loadMore ? cachedAdminPosts.concat(data.items) : data.items;
+        adminPostsOffset = Number.isInteger(data.next_offset) ? data.next_offset : cachedAdminPosts.length;
+        adminPostsHasMore = data.has_more === true;
+        renderAdminPosts();
+    } catch (error) {
+        console.error('[ADMIN POSTS] Could not load forum posts:', error);
+        if (!loadMore) {
+            container.innerHTML = `<div style="text-align:center; padding:28px; color:var(--text-secondary);">${escapeHtml(error.message || "Không thể tải bài viết.")}</div>`;
+        }
+        showToast(error.message || "Không thể tải danh sách bài viết.", "fa-solid fa-triangle-exclamation");
+    } finally {
+        if (loadMoreButton) {
+            loadMoreButton.disabled = false;
+            loadMoreButton.style.display = adminPostsHasMore ? 'block' : 'none';
+        }
+    }
+}
+
+function renderAdminPosts() {
+    const container = document.getElementById('adminPostsContainer');
+    const loadMoreButton = document.getElementById('btnLoadMoreAdminPosts');
+    if (!container) return;
+    if (!cachedAdminPosts.length) {
+        container.innerHTML = '<div style="text-align:center; padding:36px; color:var(--text-secondary);">Diễn đàn chưa có bài viết nào.</div>';
+    } else {
+        container.innerHTML = cachedAdminPosts.map(post => {
+            const postId = String(post.id || "");
+            const content = cleanHistoryQueryText(post.content || post.query || "");
+            return `
+                <div class="history-item-card" id="admin-post-card-${escapeHtml(postId)}">
+                    <div class="history-card-header">
+                        <span style="font-size:0.78rem; color:var(--text-secondary);">Tác giả: <strong>${escapeHtml(post.author_name || post.username || "Thành viên")}</strong></span>
+                        <span style="font-size:0.74rem; color:var(--text-secondary);">${escapeHtml(post.created_at || post.timestamp || "")}</span>
+                    </div>
+                    <div class="history-query-quote">${escapeHtml(content)}</div>
+                    <div class="history-card-footer" style="padding-top:8px; margin-top:6px;">
+                        <button type="button" class="send-btn btn-secondary" style="font-size:0.78rem; padding:5px 12px;" onclick="openReportDetailFromForumDirect('${escapeHtml(postId)}')">
+                            <i class="fa-solid fa-eye"></i> Xem bài viết
+                        </button>
+                        <button type="button" class="send-btn btn-danger" style="font-size:0.78rem; padding:5px 12px;" onclick="adminDeletePost('${escapeHtml(postId)}', this)">
+                            <i class="fa-solid fa-trash-can"></i> Xóa bài viết
+                        </button>
+                    </div>
+                </div>
+            `;
+        }).join('');
+    }
+    if (loadMoreButton) loadMoreButton.style.display = adminPostsHasMore ? 'block' : 'none';
+}
+
+async function exitAdminMode() {
+    try {
+        const response = await fetch('/api/admin/exit', {
+            method: 'POST',
+            credentials: 'same-origin',
+            cache: 'no-store'
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+            throw new Error(data.detail || data.message || "Không thể thoát chế độ Quản trị viên.");
+        }
+        authStatusRevision += 1;
+        adminMasterKey = "";
+        isAdminMode = false;
+        if (currentUser) currentUser = { ...currentUser, is_admin: false };
+        document.getElementById('nav-admin').style.display = 'none';
+        document.getElementById('adminHeaderBadge').style.display = 'none';
+        renderSidebarUserProfile();
+        closeAdminDashboard();
+        showToast(data.message || "Đã thoát chế độ Quản trị viên và trở về tài khoản thường!", "fa-solid fa-power-off");
+    } catch (error) {
+        const message = error instanceof TypeError
+            ? "Không thể kết nối máy chủ để thoát chế độ Quản trị viên. Hãy kiểm tra kết nối mạng rồi thử lại."
+            : error.message || "Không thể thoát chế độ Quản trị viên. Vui lòng thử lại.";
+        showToast(message, "fa-solid fa-triangle-exclamation");
+    }
+}
+
+function openReportDetailFromAdmin(postId) {
+    const item = cachedAdminReports.find(r => r.post_id === postId || r.id === postId);
+    if (item && item.post) {
+        isForumModalDetail = true;
+        openReportDetailModalWithItem(item.post);
+    } else {
+        openReportDetailFromForumDirect(postId);
+    }
+}
+
+async function fetchAdminReportedPosts() {
+    const requestSequence = ++adminReportsFetchSequence;
+    const refreshBtn = document.getElementById('btnRefreshAdminReports');
+    await handleAsyncButton(refreshBtn, "Đang tải...", async () => {
+        const container = document.getElementById('adminReportedPostsContainer');
+        if (!container) return;
+
+        let reportedPosts;
+        try {
+            const res = await fetch(`${window.location.origin}/api/admin/reports`, {
+                headers: { 'ngrok-skip-browser-warning': 'true' },
+                cache: 'no-store'
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.detail || data.message || "Không thể tải danh sách báo cáo.");
+            reportedPosts = Array.isArray(data) ? data : data.reports;
+            if (!Array.isArray(reportedPosts)) throw new Error("Dữ liệu báo cáo nhận được không đúng định dạng.");
+        } catch (error) {
+            container.innerHTML = `<div style="text-align:center; padding:36px; color:var(--text-secondary);">${escapeHtml(error.message || "Không thể tải danh sách báo cáo.")}</div>`;
+            showToast(error.message || "Không thể tải danh sách báo cáo.", "fa-solid fa-triangle-exclamation");
+            return;
+        }
+
+        if (requestSequence !== adminReportsFetchSequence) return;
+        reportedPosts = reportedPosts.filter(post =>
+            !isClientDeleted(deletedForumPostIds, post.post_id || post.id)
+        );
+        cachedAdminReports = reportedPosts;
+        const statCountEl = document.getElementById('adminStatReportedCount');
+        if (statCountEl) statCountEl.textContent = reportedPosts.length;
+
+        if (reportedPosts.length === 0) {
+            container.innerHTML = `
+                <div style="text-align:center; padding:36px; color:var(--text-secondary);">
+                    <i class="fa-solid fa-shield-check motion-pulse" style="font-size:2.2rem; color:#10b981; margin-bottom:10px; display:block;"></i>
+                    Hiện tại không có bài viết nào bị cộng đồng báo cáo vi phạm.
+                </div>
+            `;
+            return;
+        }
+
+        try {
+            container.innerHTML = reportedPosts.map(post => {
+                try {
+                    const postId = post.post_id || post.id;
+                    const reportCount = post.report_count || post.reports_count || (post.reasons ? post.reasons.length : 1);
+                    const reasons = post.reasons || post.report_reasons || [{ reason: "Thông tin sai lệch nghi vấn", time: "--", by: "Thành viên" }];
+                    const authorName = post.author_name || post.username || "Thành viên";
+                    const cleanContent = cleanHistoryQueryText(post.content || post.query || "");
+
+                    const reasonTags = reasons.map(r => `
+                        <div style="font-size:0.74rem; background:rgba(239,68,68,0.08); border-left:2px solid #ef4444; padding:5px 8px; border-radius:4px; margin-top:5px;">
+                            <strong>${escapeHtml(r.reason || 'Báo cáo vi phạm')}</strong>
+                            <span style="color:var(--text-secondary); float:right;">Bởi: ${escapeHtml(r.by || r.reporter_name || 'Thành viên')} (${escapeHtml(r.time || r.created_at || '')})</span>
+                        </div>
+                    `).join('');
+
+                    return `
+                        <div class="history-item-card" id="admin-report-card-${escapeHtml(String(postId))}" style="border:1px solid rgba(239,68,68,0.35);">
+                            <div class="history-card-header">
+                                <div style="display:flex; align-items:center; gap:8px;">
+                                    <span class="badge-report-count"><i class="fa-solid fa-triangle-exclamation"></i> ${reportCount} LƯỢT BÁO CÁO</span>
+                                    <span style="font-size:0.78rem; color:var(--text-secondary);">Tác giả: <strong>${escapeHtml(authorName)}</strong></span>
+                                </div>
+                                <span style="font-size:0.74rem; color:var(--text-secondary);"><i class="fa-regular fa-clock"></i> ${escapeHtml(post.timestamp || post.created_at || '')}</span>
+                            </div>
+
+                            <div class="history-query-quote" style="border-left-color:#ef4444;">
+                                ${escapeHtml(cleanContent)}
+                            </div>
+
+                            <div style="margin-top:6px;">
+                                <div style="font-size:0.76rem; font-weight:700; color:#ef4444;"><i class="fa-solid fa-circle-exclamation"></i> Chi tiết các lý do báo cáo:</div>
+                                ${reasonTags}
+                            </div>
+
+                            <div class="history-card-footer" style="padding-top:8px; margin-top:6px;">
+                                <button type="button" class="send-btn btn-secondary" style="font-size:0.78rem; padding:5px 12px;" onclick="openReportDetailFromAdmin('${escapeHtml(String(postId))}')">
+                                    <i class="fa-solid fa-eye"></i> Xem bài viết
+                                </button>
+                                <div style="display:flex; gap:6px;">
+                                    <button type="button" class="send-btn btn-secondary" style="font-size:0.78rem; padding:5px 12px;" onclick="adminDismissReport('${escapeHtml(String(postId))}', this)">
+                                        <i class="fa-solid fa-check-double"></i> Bỏ qua báo cáo
+                                    </button>
+                                    <button type="button" class="send-btn btn-danger" style="font-size:0.78rem; padding:5px 12px;" onclick="adminDeletePost('${escapeHtml(String(postId))}', this)">
+                                        <i class="fa-solid fa-trash-can"></i> Xóa vĩnh viễn
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    `;
+                } catch (itErr) {
+                    return '';
+                }
+            }).join('');
+        } catch (rErr) {
+            container.innerHTML = `<div style="text-align:center; padding:36px; color:var(--text-secondary);">Lỗi hiển thị danh sách báo cáo.</div>`;
+        }
+    });
+}
+
+async function adminDeletePost(postId, btnEl) {
+    const reason = prompt("Nhập lý do xóa bài viết (bắt buộc):")?.trim();
+    if (!reason) {
+        if (reason === "") showToast("Vui lòng nhập lý do xóa bài viết.", "fa-solid fa-triangle-exclamation");
+        return;
+    }
+    if (reason.length > 1000) {
+        showToast("Lý do xóa bài viết không được vượt quá 1000 ký tự.", "fa-solid fa-triangle-exclamation");
+        return;
+    }
+    const confirmed = confirm("Bài viết sẽ bị xóa khỏi Diễn đàn và tác giả sẽ nhận thông báo kèm lý do. Tiếp tục?");
+    if (!confirmed) return;
+    if (btnEl) btnEl.disabled = true;
+    try {
+        const response = await fetch(`${window.location.origin}/api/admin/posts/${encodeURIComponent(postId)}`, {
+            method: 'DELETE',
+            headers: {
+                'Content-Type': 'application/json',
+                'ngrok-skip-browser-warning': 'true'
+            },
+            body: JSON.stringify({ reason }),
+            cache: 'no-store'
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.detail || data.message || "Không thể xóa bài viết.");
+
+        markClientDeleted(deletedForumPostIds, postId);
+        markClientDeleted(deletedForumPostIds, cachedForumData.find(post =>
+            String(post.origin_report_id) === String(postId)
+        )?.id);
+        forumFetchSequence++;
+        adminReportsFetchSequence++;
+        cachedAdminReports = cachedAdminReports.filter(post => post.post_id !== postId && post.id !== postId);
+        cachedAdminPosts = cachedAdminPosts.filter(post => post.id !== postId);
+        adminPostsOffset = cachedAdminPosts.length;
+        cachedForumData = filterDeletedForumPosts(cachedForumData);
+        persistForumCache();
+        [`admin-report-card-${postId}`, `admin-post-card-${postId}`].forEach(cardId => {
+            const card = document.getElementById(cardId);
+            if (card) card.remove();
+        });
+        renderAdminPosts();
+        const statCountEl = document.getElementById('adminStatReportedCount');
+        if (statCountEl) statCountEl.textContent = cachedAdminReports.length;
+        performClientSearchForum(document.getElementById('forumSearchInput')?.value.trim() || "");
+        if (document.getElementById('forumModal')?.style.display === 'flex') fetchForumData(true);
+        showToast(data.message || "Đã xóa bài viết và gửi thông báo kèm lý do cho tác giả.", "fa-solid fa-trash-can");
+    } catch (error) {
+        showToast(error.message || "Không thể xóa bài viết.", "fa-solid fa-triangle-exclamation");
+    } finally {
+        if (btnEl) btnEl.disabled = false;
+    }
+}
+
+async function adminDismissReport(postId, btnEl) {
+    const cardEl = document.getElementById(`admin-report-card-${postId}`);
+    if (cardEl) {
+        cardEl.style.transition = 'all 0.25s ease';
+        cardEl.style.opacity = '0';
+        cardEl.style.transform = 'scale(0.96)';
+        setTimeout(() => cardEl.remove(), 260);
+    }
+
+    cachedAdminReports = cachedAdminReports.filter(p => (p.post_id !== postId && p.id !== postId));
+    const statCountEl = document.getElementById('adminStatReportedCount');
+    if (statCountEl) statCountEl.textContent = cachedAdminReports.length;
+
+    const targetPost = cachedForumData.find(p => p.id === postId);
+    if (targetPost) {
+        targetPost.reports_count = 0;
+        targetPost.report_reasons = [];
+        localStorage.setItem('factai_forum_cache', JSON.stringify(cachedForumData));
+    }
+
+    showToast("Đã bỏ qua các báo cáo cho bài viết này!", "fa-solid fa-check-circle");
+
+    try {
+        await fetch(`${window.location.origin}/api/admin/reports/${encodeURIComponent(postId)}/dismiss`, {
+            method: 'POST',
+            headers: { 'ngrok-skip-browser-warning': 'true' }
+        });
+    } catch(e) {}
+}
+
+async function fetchAdminUsersList() {
+    const refreshBtn = document.getElementById('btnRefreshAdminUsers');
+    await handleAsyncButton(refreshBtn, "Đang tải...", async () => {
+        let usersList;
+        try {
+            const res = await fetch(`${window.location.origin}/api/admin/users`, {
+                headers: { 'ngrok-skip-browser-warning': 'true' },
+                cache: 'no-store'
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.detail || data.message || "Không thể tải danh sách người dùng.");
+            usersList = Array.isArray(data) ? data : (data.users || data.items);
+            if (!Array.isArray(usersList)) throw new Error("Dữ liệu người dùng nhận được không đúng định dạng.");
+        } catch (error) {
+            const tbody = document.getElementById('adminUsersTableBody');
+            if (tbody) tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding:28px; color:var(--text-secondary);">${escapeHtml(error.message || "Không thể tải danh sách người dùng.")}</td></tr>`;
+            showToast(error.message || "Không thể tải danh sách người dùng.", "fa-solid fa-triangle-exclamation");
+            return;
+        }
+
+        cachedAdminUsers = usersList;
+
+        const totalUsersEl = document.getElementById('adminStatTotalUsers');
+        if (totalUsersEl) totalUsersEl.textContent = usersList.length;
+
+        const bannedUsersEl = document.getElementById('adminStatBannedCount');
+        if (bannedUsersEl) bannedUsersEl.textContent = usersList.filter(u => u.is_banned).length;
+
+        renderAdminUsersTable(usersList);
+    });
+}
+
+function renderAdminUsersTable(users) {
+    const tbody = document.getElementById('adminUsersTableBody');
+    if (!tbody) return;
+
+    if (!users || users.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding:28px; color:var(--text-secondary);">Không tìm thấy tài khoản người dùng nào.</td></tr>`;
+        return;
+    }
+
+    tbody.innerHTML = users.map(u => {
+        const isBanned = !!u.is_banned;
+        const isAdmin = !!u.is_admin || u.role === 'ADMIN';
+        const roleBadge = isAdmin
+            ? `<span style="background:rgba(239,68,68,0.18); color:#ef4444; border:1px solid #ef4444; padding:2px 7px; border-radius:5px; font-weight:800; font-size:0.68rem;">ADMIN</span>`
+            : `<span style="background:rgba(6,182,212,0.14); color:var(--accent-cyan); padding:2px 7px; border-radius:5px; font-weight:700; font-size:0.68rem;">MEMBER</span>`;
+
+        const statusBadge = isBanned
+            ? `<span class="badge-banned" id="user-badge-${escapeHtml(u.id)}"><i class="fa-solid fa-ban"></i> ĐÃ BỊ CẤM</span>`
+            : `<span class="badge-active" id="user-badge-${escapeHtml(u.id)}"><i class="fa-solid fa-circle-check"></i> HOẠT ĐỘNG</span>`;
+        const banReason = isBanned && u.ban_reason
+            ? `<div style="max-width:220px; margin-top:4px; color:#ef4444; font-size:0.7rem; white-space:normal;">Lý do: ${escapeHtml(u.ban_reason)}</div>`
+            : '';
+
+        const actionBtn = isAdmin
+            ? `<span style="color:var(--text-secondary); font-size:0.76rem;">Không thể cấm Admin</span>`
+            : `<button type="button" class="send-btn ${isBanned ? 'btn-secondary' : 'btn-danger'}" id="user-ban-btn-${escapeHtml(u.id)}" style="padding:5px 10px; font-size:0.74rem; border-radius:6px;" onclick="adminToggleBanUser('${escapeHtml(u.id)}', '${escapeHtml(u.username)}', ${isBanned}, this)">
+                <i class="fa-solid ${isBanned ? 'fa-unlock' : 'fa-ban'}"></i> <span>${isBanned ? 'Mở Cấm' : 'Cấm Tài Khoản'}</span>
+            </button>`;
+
+        return `
+            <tr id="admin-user-row-${escapeHtml(u.id)}">
+                <td>
+                    <div style="display:flex; align-items:center; gap:8px;">
+                        <div class="user-avatar-circle" style="width:30px; height:30px; font-size:0.78rem;">${escapeHtml((u.username || "U").substring(0, 1).toUpperCase())}</div>
+                        <div>
+                            <strong style="color:var(--text-primary);">${escapeHtml(u.fullname || u.username)}</strong>
+                            <div style="font-size:0.72rem; color:var(--text-secondary);">@${escapeHtml(u.username)}</div>
+                        </div>
+                    </div>
+                </td>
+                <td>${escapeHtml(u.email || '--')}</td>
+                <td style="font-size:0.76rem; color:var(--text-secondary);">${escapeHtml(u.created_at || '--')}</td>
+                <td id="user-status-cell-${escapeHtml(u.id)}">${roleBadge} ${statusBadge}${banReason}</td>
+                <td style="text-align:right;" id="user-action-cell-${escapeHtml(u.id)}">${actionBtn}</td>
+            </tr>
+        `;
+    }).join('');
+}
+
+const debouncedSearchAdminUsers = debounce((inputEl) => {
+    const kw = removeVietnameseTones(inputEl.value.trim());
+    const filtered = cachedAdminUsers.filter(u => {
+        const combined = removeVietnameseTones(`${u.username} ${u.fullname || ''} ${u.email || ''}`);
+        return combined.includes(kw);
+    });
+    renderAdminUsersTable(filtered);
+}, 300);
+
+function toggleAdminBanCustomReason(selectEl) {
+    const customGroup = document.getElementById('adminBanCustomReasonGroup');
+    if (customGroup) {
+        customGroup.style.display = selectEl.value === 'CUSTOM' ? 'flex' : 'none';
+    }
+}
+
+function openAdminBanModal(userId, username, btnEl) {
+    pendingBanUserId = userId;
+    pendingBanUsername = username;
+    pendingBanBtnEl = btnEl;
+
+    document.getElementById('adminBanTargetUsername').textContent = `@${username}`;
+    document.getElementById('adminBanReasonSelect').value = "Đăng tải tin giả nguy hại / Sai lệch nghiêm trọng";
+    document.getElementById('adminBanCustomReasonGroup').style.display = 'none';
+    document.getElementById('adminBanCustomReasonText').value = '';
+
+    document.getElementById('adminBanModal').style.display = 'flex';
+}
+
+function closeAdminBanModal() {
+    document.getElementById('adminBanModal').style.display = 'none';
+    pendingBanUserId = null;
+    pendingBanUsername = "";
+    pendingBanBtnEl = null;
+}
+
+async function submitAdminBanUser() {
+    if (!pendingBanUserId) return;
+    const selectEl = document.getElementById('adminBanReasonSelect');
+    const customText = document.getElementById('adminBanCustomReasonText').value.trim();
+    const reason = selectEl.value === 'CUSTOM' ? (customText || "Vi phạm chính sách cộng đồng") : selectEl.value;
+
+    const targetUserId = pendingBanUserId;
+    const targetUsername = pendingBanUsername;
+
+    try {
+        const response = await fetch(`${window.location.origin}/api/admin/users/${encodeURIComponent(targetUserId)}/ban`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' },
+            body: JSON.stringify({ is_banned: true, reason: reason })
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.detail || 'Không thể khóa tài khoản.');
+        const target = cachedAdminUsers.find(u => u.id === targetUserId);
+        if (target) {
+            target.is_banned = true;
+            target.ban_reason = reason;
+        }
+        renderAdminUsersTable(cachedAdminUsers);
+        const bannedUsersEl = document.getElementById('adminStatBannedCount');
+        if (bannedUsersEl) bannedUsersEl.textContent = cachedAdminUsers.filter(u => u.is_banned).length;
+        closeAdminBanModal();
+        showToast(`Đã khóa tài khoản @${targetUsername}. Lý do đã được gửi đến người dùng.`, "fa-solid fa-user-slash");
+    } catch (error) {
+        showToast(error.message || 'Không thể khóa tài khoản.', "fa-solid fa-triangle-exclamation");
+    }
+}
+
+async function adminToggleBanUser(userId, username, currentStatus, btnEl) {
+    if (!currentStatus) {
+        openAdminBanModal(userId, username, btnEl);
+        return;
+    }
+
+    const confirmed = confirm(`Bạn có chắc chắn muốn MỞ CẤM tài khoản @${username}?`);
+    if (!confirmed) return;
+
+    const target = cachedAdminUsers.find(u => u.id === userId);
+    if (target) {
+        target.is_banned = false;
+    }
+    renderAdminUsersTable(cachedAdminUsers);
+    const bannedUsersEl = document.getElementById('adminStatBannedCount');
+    if (bannedUsersEl) bannedUsersEl.textContent = cachedAdminUsers.filter(u => u.is_banned).length;
+
+    showToast(`Đã mở cấm tài khoản @${username} thành công!`, "fa-solid fa-user-check");
+
+    try {
+        await fetch(`${window.location.origin}/api/admin/users/${encodeURIComponent(userId)}/unban`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' }
+        });
+    } catch (e) {}
+}
+
+/* ==============================================================================
+   29. DEEP LINKING ROUTER + COPY LINK
+   ============================================================================== */
+function getReportDeepLinkUrl(reportId) {
+    const origin = window.location.origin;
+    const pathname = window.location.pathname;
+    return `${origin}${pathname}?post_id=${encodeURIComponent(reportId)}`;
+}
+
+function copyReportShareLink(reportId, event) {
+    if (event) event.stopPropagation();
+    const permalink = getReportDeepLinkUrl(reportId);
+
+    if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(permalink).then(() => {
+            showToast("Đã sao chép liên kết bài kiểm duyệt!", "fa-solid fa-link");
+        }).catch(() => fallbackCopyLink(permalink));
+    } else {
+        fallbackCopyLink(permalink);
+    }
+    document.querySelectorAll('.share-popover-menu.open').forEach(m => m.classList.remove('open'));
+}
+
+function fallbackCopyLink(text) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.left = "-9999px";
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+        document.execCommand('copy');
+        showToast("Đã sao chép liên kết bài kiểm duyệt!", "fa-solid fa-link");
+    } catch (err) {
+        prompt("Sao chép liên kết bài viết dưới đây:", text);
+    }
+    document.body.removeChild(ta);
+}
+
+async function initDeepLinkingRouter() {
+    const urlParams = new URLSearchParams(window.location.search);
+    const postId = urlParams.get('post_id') || urlParams.get('report_id');
+
+    if (postId) {
+        await openDeepLinkedReport(postId);
+        return;
+    }
+
+    if (window.location.hash && window.location.hash.includes('/report/')) {
+        const parts = window.location.hash.split('/');
+        const legacyId = parts[2];
+        if (legacyId) {
+            await openDeepLinkedReport(legacyId);
+        }
+    }
+}
+
+async function openDeepLinkedReport(reportId) {
+    try {
+        showToast("Đang tải dữ liệu bài kiểm duyệt...", "fa-solid fa-spinner fa-spin");
+        const res = await fetch(`${window.location.origin}/api/forum/${encodeURIComponent(reportId)}`, {
+            headers: { 'ngrok-skip-browser-warning': 'true', 'Cache-Control': 'no-cache' }
+        });
+
+        if (res.ok) {
+            const item = await res.json();
+            isForumModalDetail = true;
+            openReportDetailModalWithItem(item);
+            showToast("Đã mở bài thẩm định Diễn đàn!", "fa-solid fa-file-shield");
+        } else {
+            const histRes = await fetch(`${window.location.origin}/api/history/${encodeURIComponent(reportId)}`, {
+                headers: { 'ngrok-skip-browser-warning': 'true', 'Cache-Control': 'no-cache' }
+            });
+            if (histRes.ok) {
+                const histItem = await histRes.json();
+                isForumModalDetail = false;
+                openReportDetailModalWithItem(histItem);
+                showToast("Đã mở bài thẩm định cá nhân!", "fa-solid fa-file-shield");
+            } else {
+                showToast("Không tìm thấy bài viết hoặc bài viết đã bị gỡ.", "fa-solid fa-triangle-exclamation");
+            }
+        }
+    } catch (err) {
+        showToast("Lỗi kết nối khi mở bài viết theo liên kết!", "fa-solid fa-circle-exclamation");
+    }
+}
+
+/* ==============================================================================
+   30. UI NAVIGATION & HERO HELPERS
+   ============================================================================== */
+function setHeroSample(sampleText) {
+    const input = document.getElementById('heroQuickInput');
+    if (input) {
+        input.value = sampleText;
+        input.focus();
+    }
+}
+
+function submitHeroQuickTry() {
+    const quickInput = document.getElementById('heroQuickInput');
+    if (!quickInput) return;
+    const val = quickInput.value.trim();
+    if (!val) {
+        showToast("Vui lòng nhập câu hỏi hoặc đường dẫn để kiểm duyệt!", "fa-solid fa-circle-exclamation");
+        return;
+    }
+
+    if (!currentUser) {
+        openAuthModal(() => { submitHeroQuickTry(); });
+        return;
+    }
+
+    if (isGlobalAILocked) {
+        showToast("⚠️ Hệ thống đang xử lý 1 yêu cầu kiểm duyệt. Vui lòng chờ hoàn tất!", "fa-solid fa-hourglass-half");
+        return;
+    }
+
+    const mainInput = document.getElementById('userInput');
+    if (mainInput) {
+        mainInput.value = val;
+    }
+    quickInput.value = '';
+    send();
+}
+
+function showPoster() {
+    closeMobileSidebar();
+    document.body.classList.add('poster-mode');
+    document.getElementById('digitalPoster').style.display = 'flex';
+    document.getElementById('messagesContainer').style.display = 'none';
+    document.getElementById('inputContainer').style.display = 'none';
+    document.getElementById('chatSessionsBar').style.display = 'none';
+    const headerTitle = document.getElementById('headerTitleText');
+    if (headerTitle) headerTitle.textContent = "Nền Tảng Thẩm Định Dữ Liệu Đa Phương Thức";
+    setActiveNavItem('nav-poster');
+}
+
+function showDemo() {
+    document.body.classList.remove('poster-mode');
+    document.getElementById('digitalPoster').style.display = 'none';
+    document.getElementById('messagesContainer').style.display = 'flex';
+    document.getElementById('inputContainer').style.display = 'block';
+    document.getElementById('chatSessionsBar').style.display = 'flex';
+    const headerTitle = document.getElementById('headerTitleText');
+    if (headerTitle) headerTitle.textContent = "FactAI Multimodal Workspace";
+    setActiveNavItem('nav-demo');
+    renderChatSessionsTabs();
+    const input = document.getElementById('userInput');
+    if (input && window.innerWidth > 768 && currentUser && !isGlobalAILocked) input.focus();
+}
+
+function setActiveNavItem(id) {
+    document.querySelectorAll('.nav-list .nav-item').forEach(el => el.classList.remove('active'));
+    const target = document.getElementById(id);
+    if (target) target.classList.add('active');
+}
+
+function navigateToHome() {
+    showPoster();
+}
+
+function openInstruction() { document.getElementById('instructionModal').style.display = 'flex'; }
+function closeInstruction() { document.getElementById('instructionModal').style.display = 'none'; }
+
+function openMobileSidebar() {
+    document.getElementById('taskbar').classList.add('mobile-open');
+    document.getElementById('sidebarOverlay').classList.add('active');
+    document.getElementById('sidebarOverlay').style.display = 'block';
+}
+
+function closeMobileSidebar() {
+    document.getElementById('taskbar').classList.remove('mobile-open');
+    document.getElementById('sidebarOverlay').classList.remove('active');
+    setTimeout(() => { document.getElementById('sidebarOverlay').style.display = 'none'; }, 300);
+}
+
+async function loadInstructionMarkdown() {
+    try {
+        const res = await fetch(`${window.location.origin}/instruction.md`, {
+            headers: { 'ngrok-skip-browser-warning': 'true', 'Cache-Control': 'no-cache' }
+        });
+        if (res.ok) {
+            const text = await res.text();
+            const container = document.getElementById('instructionMdContent');
+            if (container && window.marked) container.innerHTML = marked.parse(text);
+        }
+    } catch(e) {}
+}
+
+/* ==============================================================================
+   31. FILE, CAMERA, PASTE, PREVIEW HANDLERS
+   ============================================================================== */
+async function filesSelected(event) {
+    const files = Array.from(event.target.files);
+    for (const file of files) {
+        if (attachedFiles.length >= currentLimits.max_files) {
+            alert(`Đã đạt giới hạn tối đa ${currentLimits.max_files} tệp tin!`);
+            break;
+        }
+        if (file.type.startsWith('image/')) {
+            const reader = new FileReader();
+            reader.onload = async (e) => {
+                const compressed = await compressImageBase64(e.target.result);
+                file.previewUrl = compressed;
+                attachedFiles.push(file);
+                renderPreviews();
+            };
+            reader.readAsDataURL(file);
+        } else {
+            file.previewUrl = URL.createObjectURL(file);
+            attachedFiles.push(file);
+            renderPreviews();
+        }
+    }
+    event.target.value = '';
+}
+
+function removeFile(index) {
+    attachedFiles.splice(index, 1);
+    renderPreviews();
+}
+
+function removeUrl(index) {
+    attachedUrls.splice(index, 1);
+    renderPreviews();
+}
+
+function renderPreviews() {
+    const previewsContainer = document.getElementById('previews');
+    if (!previewsContainer) return;
+    previewsContainer.innerHTML = '';
+
+    attachedFiles.forEach((file, index) => {
+        if (file.type.startsWith('image/')) {
+            const container = document.createElement('div');
+            container.className = 'image-preview-container';
+            container.innerHTML = `
+                <img src="${file.previewUrl}" class="preview-img" onclick="openMediaLightbox('${file.previewUrl}', 'image')" alt="${escapeHtml(file.name)}">
+                <button type="button" class="image-preview-close-btn" onclick="removeFile(${index})" aria-label="Xóa ảnh">&times;</button>
+                <span class="image-preview-caption">${escapeHtml(file.name)}</span>
+            `;
+            previewsContainer.appendChild(container);
+        } else if (file.type.startsWith('audio/')) {
+            const container = document.createElement('div');
+            container.className = 'preview-chip';
+            container.style.cssText = 'flex-direction:column; align-items:flex-start; gap:6px; height:auto; padding:8px 12px;';
+            container.innerHTML = `
+                <div style="display:flex; align-items:center; gap:8px; width:100%;">
+                    <i class="fa-solid fa-microphone-lines" style="color:var(--audio-badge-color)"></i>
+                    <span style="flex:1;">${escapeHtml(file.name)}</span>
+                    <i class="fa-solid fa-xmark" style="cursor:pointer;" onclick="removeFile(${index})"></i>
+                </div>
+                <audio controls src="${file.previewUrl}" style="width:100%; height:28px;"></audio>
+            `;
+            previewsContainer.appendChild(container);
+        } else if (file.type.startsWith('video/')) {
+            const container = document.createElement('div');
+            container.className = 'preview-chip';
+            container.style.cssText = 'flex-direction:column; align-items:flex-start; gap:6px; height:auto; padding:8px 12px;';
+            container.innerHTML = `
+                <div style="display:flex; align-items:center; gap:8px; width:100%;">
+                    <i class="fa-solid fa-video" style="color:var(--accent-indigo)"></i>
+                    <span style="flex:1;">${escapeHtml(file.name)}</span>
+                    <i class="fa-solid fa-xmark" style="cursor:pointer;" onclick="removeFile(${index})"></i>
+                </div>
+                <video src="${file.previewUrl}" controls style="width:100%; max-height:120px; border-radius:6px;"></video>
+            `;
+            previewsContainer.appendChild(container);
+        } else {
+            const chip = document.createElement('div');
+            chip.className = 'preview-chip';
+            chip.innerHTML = `
+                <i class="fa-solid fa-file"></i>
+                <span>${escapeHtml(file.name)}</span>
+                <i class="fa-solid fa-xmark" style="cursor:pointer;" onclick="removeFile(${index})"></i>
+            `;
+            previewsContainer.appendChild(chip);
+        }
+    });
+
+    attachedUrls.forEach((url, index) => {
+        const chip = document.createElement('div');
+        chip.className = 'preview-chip';
+        chip.innerHTML = `
+            <i class="fa-solid fa-link" style="color:var(--accent-cyan)"></i>
+            <span>${escapeHtml(url)}</span>
+            <i class="fa-solid fa-xmark" style="cursor:pointer;" onclick="removeUrl(${index})"></i>
+        `;
+        previewsContainer.appendChild(chip);
+    });
+}
+
+function autoDetectAndCleanLinks(textareaEl) {
+    if (!textareaEl) return;
+    const text = textareaEl.value;
+    const urlRegex = /(https?:\/\/[^\s]+)/g;
+    let match;
+    let found = false;
+
+    while ((match = urlRegex.exec(text)) !== null) {
+        const u = match[0].trim();
+        const canon = cleanCanonicalUrl(u);
+        if (canon && !attachedUrls.some(existing => cleanCanonicalUrl(existing) === canon)) {
+            attachedUrls.push(u);
+            found = true;
+        }
+    }
+
+    if (found) {
+        textareaEl.value = text.replace(urlRegex, '').replace(/\s+/g, ' ').trim();
+        renderPreviews();
+    }
+}
+
+function autoDetectAndCleanForumLinks(textareaEl) {
+    if (!textareaEl) return;
+    const text = textareaEl.value;
+    const urlRegex = /(https?:\/\/[^\s]+)/g;
+    let match;
+    let found = false;
+
+    while ((match = urlRegex.exec(text)) !== null) {
+        const u = match[0].trim();
+        const canon = cleanCanonicalUrl(u);
+        if (canon && !directForumUrls.some(existing => cleanCanonicalUrl(existing) === canon)) {
+            directForumUrls.push(u);
+            found = true;
+        }
+    }
+
+    if (found) {
+        textareaEl.value = text.replace(urlRegex, '').replace(/\s+/g, ' ').trim();
+        renderDirectForumPreviews();
+    }
+}
+
+async function directForumFilesSelected(event) {
+    const files = Array.from(event.target.files);
+    for (const file of files) {
+        if (directForumFiles.length >= 5) break;
+        if (file.type.startsWith('image/')) {
+            const reader = new FileReader();
+            reader.onload = async (e) => {
+                const compressed = await compressImageBase64(e.target.result);
+                file.previewUrl = compressed;
+                directForumFiles.push(file);
+                renderDirectForumPreviews();
+            };
+            reader.readAsDataURL(file);
+        } else {
+            file.previewUrl = URL.createObjectURL(file);
+            directForumFiles.push(file);
+            renderDirectForumPreviews();
+        }
+    }
+    event.target.value = '';
+}
+
+function removeDirectForumFile(idx) {
+    directForumFiles.splice(idx, 1);
+    renderDirectForumPreviews();
+}
+
+function removeDirectForumUrl(idx) {
+    directForumUrls.splice(idx, 1);
+    renderDirectForumPreviews();
+}
+
+function removeDirectForumPastedImage(idx) {
+    directForumPastedImages.splice(idx, 1);
+    renderDirectForumPreviews();
+}
+
+function renderDirectForumPreviews() {
+    const previewsContainer = document.getElementById('directForumPreviews');
+    if (!previewsContainer) return;
+    previewsContainer.innerHTML = '';
+
+    const totalCount = directForumFiles.length + directForumUrls.length + directForumPastedImages.length;
+    previewsContainer.style.display = totalCount > 0 ? 'flex' : 'none';
+
+    directForumPastedImages.forEach((imgObj, idx) => {
+        const container = document.createElement('div');
+        container.className = 'image-preview-container';
+        container.innerHTML = `
+            <img src="${imgObj.base64}" class="preview-img" onclick="openMediaLightbox('${imgObj.base64}', 'image')" alt="Ảnh dán">
+            <button type="button" class="image-preview-close-btn" onclick="removeDirectForumPastedImage(${idx})" aria-label="Xóa ảnh">&times;</button>
+            <span class="image-preview-caption">[Ảnh dán]</span>
+        `;
+        previewsContainer.appendChild(container);
+    });
+
+    directForumFiles.forEach((file, idx) => {
+        if (file.type.startsWith('image/')) {
+            const container = document.createElement('div');
+            container.className = 'image-preview-container';
+            container.innerHTML = `
+                <img src="${file.previewUrl}" class="preview-img" onclick="openMediaLightbox('${file.previewUrl}', 'image')" alt="${escapeHtml(file.name)}">
+                <button type="button" class="image-preview-close-btn" onclick="removeDirectForumFile(${idx})" aria-label="Xóa ảnh">&times;</button>
+                <span class="image-preview-caption">${escapeHtml(file.name)}</span>
+            `;
+            previewsContainer.appendChild(container);
+        } else {
+            const chip = document.createElement('div');
+            chip.className = 'preview-chip';
+            chip.innerHTML = `
+                <i class="fa-solid fa-file"></i>
+                <span>${escapeHtml(file.name)}</span>
+                <i class="fa-solid fa-xmark" style="cursor:pointer;" onclick="removeDirectForumFile(${idx})"></i>
+            `;
+            previewsContainer.appendChild(chip);
+        }
+    });
+
+    directForumUrls.forEach((url, idx) => {
+        const chip = document.createElement('div');
+        chip.className = 'preview-chip';
+        chip.innerHTML = `
+            <i class="fa-solid fa-link" style="color:var(--accent-cyan)"></i>
+            <span>${escapeHtml(url)}</span>
+            <i class="fa-solid fa-xmark" style="cursor:pointer;" onclick="removeDirectForumUrl(${idx})"></i>
+        `;
+        previewsContainer.appendChild(chip);
+    });
+}
+
+async function handleForumPasteEvent(e) {
+    const items = (e.clipboardData || e.originalEvent.clipboardData).items;
+    for (const item of items) {
+        if (item.type.indexOf('image') !== -1) {
+            e.preventDefault();
+            const blob = item.getAsFile();
+            const reader = new FileReader();
+            reader.onload = async (event) => {
+                const compressedBase64 = await compressImageBase64(event.target.result);
+                directForumPastedImages.push({ base64: compressedBase64 });
+                renderDirectForumPreviews();
+                showToast("Đã dán ảnh từ bộ nhớ tạm vào Diễn đàn!", "fa-solid fa-paste");
+            };
+            reader.readAsDataURL(blob);
+        }
+    }
+}
+
+async function openCamera() {
+    const modal = document.getElementById('cameraModal');
+    const video = document.getElementById('cameraFeed');
+    try {
+        videoStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+        video.srcObject = videoStream;
+        modal.style.display = 'flex';
+    } catch (err) {
+        alert("Không thể truy cập camera: " + err.message);
+    }
+}
+
+function closeCamera() {
+    const modal = document.getElementById('cameraModal');
+    const video = document.getElementById('cameraFeed');
+    if (videoStream) {
+        videoStream.getTracks().forEach(track => track.stop());
+        videoStream = null;
+    }
+    if (video) video.srcObject = null;
+    modal.style.display = 'none';
+}
+
+function capturePhoto() {
+    const video = document.getElementById('cameraFeed');
+    const canvas = document.getElementById('cameraCanvas');
+    if (!video || !canvas) return;
+
+    canvas.width = video.videoWidth || 640;
+    canvas.height = video.videoHeight || 480;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+    canvas.toBlob(async (blob) => {
+        if (blob) {
+            const file = new File([blob], `camera_${Date.now()}.jpg`, { type: 'image/jpeg' });
+            const compressed = await compressImageBase64(canvas.toDataURL('image/jpeg', 0.85));
+            file.previewUrl = compressed;
+            attachedFiles.push(file);
+            renderPreviews();
+            closeCamera();
+            showToast("Đã chụp và đính kèm ảnh thành công!", "fa-solid fa-camera");
+        }
+    }, 'image/jpeg', 0.85);
+}
+
+function openMediaLightbox(mediaUrl, type = 'image', options = {}) {
+    const modal = document.getElementById('lightboxModal');
+    const container = document.getElementById('lightboxContainer');
+    if (!modal || !container) return;
+
+    container.classList.remove('lightbox-architecture');
+    if (type === 'image' && options.zoomable) {
+        container.classList.add('lightbox-architecture');
+        container.innerHTML = `
+            <div class="architecture-lightbox-toolbar" role="group" aria-label="Điều khiển ảnh kiến trúc">
+                <button type="button" data-architecture-zoom-out aria-label="Thu nhỏ ảnh">−</button>
+                <span data-architecture-zoom-level aria-live="polite">100%</span>
+                <button type="button" data-architecture-zoom-in aria-label="Phóng to ảnh">+</button>
+                <button type="button" data-architecture-zoom-reset>100%</button>
+                <button type="button" data-architecture-center>Về giữa</button>
+                <span class="architecture-lightbox-help">Cuộn / pinch để zoom · Kéo để di chuyển</span>
+            </div>
+            <div class="architecture-lightbox-viewport">
+                <img src="${mediaUrl}" class="architecture-lightbox-image" alt="Ảnh kiến trúc phóng to"
+                     draggable="false">
+            </div>
+        `;
+        initializeArchitectureLightbox(container);
+    } else if (type === 'image') {
+        container.innerHTML = `<img src="${mediaUrl}" class="lightbox-content" alt="Ảnh phóng to">`;
+    } else if (type === 'video') {
+        container.innerHTML = `<video src="${mediaUrl}" controls autoplay class="lightbox-content" style="max-height:85vh;"></video>`;
+    }
+    modal.style.display = 'flex';
+}
+
+document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    const modal = document.getElementById('lightboxModal');
+    if (modal && modal.style.display !== 'none') closeLightbox();
+});
+
+function closeLightbox() {
+    const modal = document.getElementById('lightboxModal');
+    const container = document.getElementById('lightboxContainer');
+    if (modal) modal.style.display = 'none';
+    if (container) {
+        container.innerHTML = '';
+        container.classList.remove('lightbox-architecture');
+    }
+}
+
+function initializeArchitectureLightbox(container) {
+    const viewport = container.querySelector('.architecture-lightbox-viewport');
+    const image = container.querySelector('.architecture-lightbox-image');
+    const zoomLevel = container.querySelector('[data-architecture-zoom-level]');
+    if (!viewport || !image || !zoomLevel) return;
+
+    let scale = 1;
+    let offsetX = 0;
+    let offsetY = 0;
+    const activePointers = new Map();
+    let gesture = null;
+    let wheelDelta = 0;
+    let wheelFrame = 0;
+
+    const applyTransform = () => {
+        image.style.transform = `translate3d(${offsetX}px, ${offsetY}px, 0) scale(${scale})`;
+        const percentage = scale * 100;
+        zoomLevel.textContent = Number.isFinite(percentage)
+            ? `${new Intl.NumberFormat(undefined, { maximumSignificantDigits: 4 }).format(percentage)}%`
+            : `${scale.toExponential(2)}×`;
+        viewport.style.cursor = activePointers.size ? 'grabbing' : 'grab';
+    };
+
+    const setScale = nextScale => {
+        if (!Number.isFinite(nextScale) || nextScale <= 0 || nextScale === scale) return;
+        scale = nextScale;
+        applyTransform();
+    };
+
+    viewport.addEventListener('wheel', event => {
+        event.preventDefault();
+        wheelDelta += event.deltaY;
+        if (wheelFrame) return;
+        wheelFrame = window.requestAnimationFrame(() => {
+            const factor = Math.exp(-wheelDelta * 0.0005);
+            wheelDelta = 0;
+            wheelFrame = 0;
+            setScale(scale * factor);
+        });
+    }, { passive: false });
+
+    const startGesture = () => {
+        if (activePointers.size >= 2) {
+            const [first, second] = [...activePointers.values()];
+            gesture = {
+                type: 'pinch',
+                distance: Math.hypot(second.x - first.x, second.y - first.y) || 1,
+                scale
+            };
+        } else {
+            const [point] = activePointers.values();
+            if (point) {
+                gesture = {
+                    type: 'pan',
+                    pointerX: point.x,
+                    pointerY: point.y,
+                    offsetX,
+                    offsetY
+                };
+            } else {
+                gesture = null;
+            }
+        }
+    };
+
+    viewport.addEventListener('pointerdown', event => {
+        event.preventDefault();
+        activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        viewport.setPointerCapture(event.pointerId);
+        startGesture();
+        applyTransform();
+    });
+
+    viewport.addEventListener('pointermove', event => {
+        if (!activePointers.has(event.pointerId)) return;
+        activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        if (gesture?.type === 'pinch' && activePointers.size >= 2) {
+            const [first, second] = [...activePointers.values()];
+            const nextScale = gesture.scale * (
+                Math.hypot(second.x - first.x, second.y - first.y) / gesture.distance
+            );
+            if (Number.isFinite(nextScale) && nextScale > 0) scale = nextScale;
+        } else if (gesture?.type === 'pan') {
+            offsetX = gesture.offsetX + event.clientX - gesture.pointerX;
+            offsetY = gesture.offsetY + event.clientY - gesture.pointerY;
+        }
+        applyTransform();
+    });
+
+    const stopGesture = event => {
+        if (!activePointers.delete(event.pointerId)) return;
+        startGesture();
+        applyTransform();
+    };
+    viewport.addEventListener('pointerup', stopGesture);
+    viewport.addEventListener('pointercancel', stopGesture);
+    viewport.addEventListener('lostpointercapture', stopGesture);
+    viewport.addEventListener('dblclick', event => {
+        event.preventDefault();
+        setScale(scale === 1 ? 2 : 1);
+    });
+
+    container.querySelector('[data-architecture-zoom-in]').addEventListener('click', () => {
+        setScale(scale * 1.25);
+    });
+    container.querySelector('[data-architecture-zoom-out]').addEventListener('click', () => {
+        setScale(scale / 1.25);
+    });
+    container.querySelector('[data-architecture-zoom-reset]').addEventListener('click', () => {
+        setScale(1);
+    });
+    container.querySelector('[data-architecture-center]').addEventListener('click', () => {
+        offsetX = 0;
+        offsetY = 0;
+        applyTransform();
+    });
+    image.addEventListener('load', applyTransform, { once: true });
+    applyTransform();
+}
+
+/* ==============================================================================
+   32. THEME MANAGEMENT
+   ============================================================================== */
+function initSavedTheme() {
+    const savedTheme = localStorage.getItem('factai_theme') || 'dark';
+    document.documentElement.setAttribute('data-theme', savedTheme);
+    document.body.setAttribute('data-theme', savedTheme);
+    if (savedTheme === 'light') {
+        document.body.classList.add('light-theme');
+    } else {
+        document.body.classList.remove('light-theme');
+    }
+}
+
+function toggleTheme() {
+    const current = document.documentElement.getAttribute('data-theme') || 'dark';
+    const next = current === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    document.body.setAttribute('data-theme', next);
+    if (next === 'light') {
+        document.body.classList.add('light-theme');
+    } else {
+        document.body.classList.remove('light-theme');
+    }
+    localStorage.setItem('factai_theme', next);
+    showToast(`Đã chuyển sang giao diện ${next === 'light' ? 'Sáng' : 'Tối'}!`, "fa-solid fa-circle-half-stroke");
+}
+
+/* ==============================================================================
+   33. DOM CONTENT LOADED - INITIALIZATION
+   ============================================================================== */
+document.addEventListener('DOMContentLoaded', async () => {
+    initSavedTheme();
+    initInteractiveParticleCanvas();
+    loadTeamProfilesIntoModal('heroTeamProfiles');
+    await syncAndParseAboutMarkdown();
+    loadInstructionMarkdown();
+    initAllTypewriterPlaceholders();
+
+    createNewChatSession(false);
+    activeSessionId = chatSessions[0].id;
+
+    const forumTextarea = document.getElementById('directForumPostContent');
+    if (forumTextarea) {
+        forumTextarea.addEventListener('paste', handleForumPasteEvent);
+    }
+
+    await checkAuthStatus(true);
+    await loadConfig();
+
+    if (currentUser) {
+        await fetchHistoryData(false);
+    }
+    await fetchForumData(false);
+    await initDeepLinkingRouter();
+
+    updateChatGeneratingUI(false);
+
+    const urlParams = new URLSearchParams(window.location.search);
+    if (!urlParams.get('post_id') && !urlParams.get('report_id') && !(window.location.hash && window.location.hash.includes('/report/'))) {
+        showPoster();
+    }
+});

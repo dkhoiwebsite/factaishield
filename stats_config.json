@@ -1,0 +1,25 @@
+{
+  "stats": [
+    {
+      "icon": "fa-solid fa-database",
+      "value": "60+",
+      "label": "Mẫu Kiểm Thử Dữ Liệu",
+      "color": "var(--accent-cyan)",
+      "bg": "rgba(6, 182, 212, 0.12)"
+    },
+    {
+      "icon": "fa-solid fa-bullseye",
+      "value": "90.5%",
+      "label": "Độ Chính Xác Hệ Thống",
+      "color": "var(--accent-purple)",
+      "bg": "rgba(168, 85, 247, 0.12)"
+    },
+    {
+      "icon": "fa-solid fa-gauge-high",
+      "value": "< 2 phút",
+      "label": "Thời Gian Phản Hồi TB",
+      "color": "var(--accent-emerald)",
+      "bg": "rgba(16, 185, 129, 0.12)"
+    }
+  ]
+}

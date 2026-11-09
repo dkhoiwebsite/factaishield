@@ -1,0 +1,10 @@
+{
+  "name": "factai-shield-protected-assets",
+  "private": true,
+  "scripts": {
+    "build:protected-assets": "python scripts/build_protected_assets.py"
+  },
+  "devDependencies": {
+    "javascript-obfuscator": "^4.1.1"
+  }
+}
