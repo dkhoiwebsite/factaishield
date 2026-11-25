@@ -692,7 +692,7 @@
         }
         .verdict-badge.verdict-dong { background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(16, 185, 129, 0.5); color: #10b981; }
         .verdict-badge.verdict-sai { background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.5); color: #ef4444; }
-        .verdict-badge.verdict-cocancu { background: rgba(99, 102, 241, 0.14); border: 1px solid rgba(99, 102, 241, 0.5); color: #818cf8; }
+        .verdict-badge.verdict-partial { background: rgba(99, 102, 241, 0.14); border: 1px solid rgba(99, 102, 241, 0.5); color: #818cf8; }
         .verdict-badge.verdict-chuaxacdinh { background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.5); color: #f59e0b; }
         .verdict-badge.verdict-community { background: rgba(6, 182, 212, 0.12); border: 1px solid rgba(6, 182, 212, 0.4); color: var(--accent-cyan); }
 
@@ -1546,172 +1546,10 @@
             transform: translateY(6px);
         }
 
-        /* ==============================================================================
-           SECTION 11: BORDER-FREE MINIMALIST HUD - BÁO CÁO CHỈ SỐ
-           ============================================================================== */
-        .benchmark-showcase-section {
-            background: var(--bg-card);
-            border: 1px solid var(--border);
-            border-radius: 22px;
-            padding: 30px 26px;
-            display: flex;
-            flex-direction: column;
-            gap: 18px;
-            backdrop-filter: blur(16px);
-        }
-        .benchmark-header {
-            display: flex; justify-content: space-between; align-items: center;
-            border-bottom: 1px solid var(--border);
-            padding-bottom: 14px;
-            flex-wrap: wrap; gap: 10px;
-        }
-        .benchmark-title {
-            font-size: 1.15rem; font-weight: 800;
-            color: var(--accent-indigo);
-            display: flex; align-items: center; gap: 8px;
-        }
-
-        .benchmark-image-wrapper {
-            position: relative;
-            border-radius: 14px;
-            overflow: hidden;
-            border: 1px solid var(--border);
-            background: #000;
-            cursor: pointer;
-            max-height: 400px;
-            display: flex; align-items: center; justify-content: center;
-        }
-        .benchmark-img { width: 100%; height: auto; max-height: 400px; object-fit: contain; }
-        .benchmark-overlay-hint {
-            position: absolute;
-            bottom: 12px; right: 14px;
-            background: rgba(15, 23, 42, 0.85);
-            border: 1px solid rgba(255, 255, 255, 0.2);
-            padding: 6px 14px;
-            border-radius: 20px;
-            font-size: 0.76rem; font-weight: 700;
-            color: #fff;
-            pointer-events: none;
-        }
-
-        .benchmark-metrics-hud {
-            display: grid;
-            grid-template-columns: repeat(5, minmax(0, 1fr));
-            gap: 18px;
-            padding: 24px 8px 8px 8px;
-            width: 100%;
-        }
-
-        .hud-metric-item {
-            display: flex;
-            flex-direction: column;
-            align-items: flex-start;
-            gap: 8px;
-            padding: 8px 4px;
-            border: none;
-            background: transparent;
-            position: relative;
-            transition: transform 0.3s ease;
-        }
-        .hud-metric-item:hover {
-            transform: translateY(-4px);
-        }
-
-        .hud-metric-number {
-            font-size: 3.2rem;
-            font-weight: 800;
-            font-family: 'JetBrains Mono', monospace;
-            line-height: 1;
-            letter-spacing: -2px;
-            border: none;
-            background: transparent;
-            padding: 0;
-            margin: 0;
-            display: block;
-        }
-        .hud-metric-number.hud-cyan { color: var(--accent-cyan); }
-        .hud-metric-number.hud-emerald { color: var(--accent-emerald); }
-        .hud-metric-number.hud-indigo { color: var(--accent-indigo); }
-        .hud-metric-number.hud-amber { color: var(--accent-amber); }
-
-        .hud-metric-label {
-            font-size: 0.72rem;
-            font-weight: 800;
-            color: var(--text-secondary);
-            text-transform: uppercase;
-            letter-spacing: 1.2px;
-            line-height: 1.35;
-        }
-        .hud-metric-sublabel {
-            font-size: 0.82rem;
-            color: var(--text-muted);
-            font-weight: 600;
-            line-height: 1.4;
-        }
-
-        /* ==============================================================================
-           SECTION 12: TEAM PROFILE BANNER (KHKT IDENTITY)
-           ============================================================================== */
-        .team-profile-banner-section {
-            background: var(--bg-card);
-            border: 1px solid var(--border-indigo);
-            border-radius: 22px;
-            padding: 28px 26px;
-            display: flex;
-            flex-direction: column;
-            gap: 16px;
-            backdrop-filter: blur(16px);
-            position: relative;
-            overflow: hidden;
-        }
-        .team-profile-banner-section::before {
-            content: '';
-            position: absolute;
-            inset: 0;
-            background: none;
-            pointer-events: none;
-        }
-
-        .team-banner-header {
-            display: flex; justify-content: space-between; align-items: center;
-            flex-wrap: wrap; gap: 12px;
-            position: relative; z-index: 1;
-        }
-        .team-banner-title {
-            display: flex; align-items: center; gap: 10px;
-            font-size: 1.15rem; font-weight: 800;
-            color: var(--text-primary);
-        }
-        .team-banner-title i { color: var(--accent-indigo); font-size: 1.3rem; }
         #realtimeClock { font-family: 'JetBrains Mono', monospace; font-weight: 700; font-size: 0.78rem; color: var(--text-secondary); }
 
-        .team-banner-body { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; position: relative; z-index: 1; }
-        .team-banner-desc { font-size: 0.92rem; line-height: 1.65; color: var(--text-secondary); flex: 1; min-width: 240px; }
-        .team-banner-desc strong { color: var(--accent-cyan); font-weight: 700; }
-
-        .team-open-modal-btn {
-            background: var(--bg-card-hover);
-            border: 1px solid var(--border-highlight);
-            color: var(--accent-cyan);
-            padding: 12px 22px; border-radius: 12px;
-            font-size: 0.86rem; font-weight: 800;
-            cursor: pointer;
-            display: inline-flex; align-items: center; gap: 10px;
-            transition: all 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
-            backdrop-filter: blur(12px);
-            flex-shrink: 0;
-            white-space: nowrap;
-        }
-        .team-open-modal-btn:hover {
-            background: var(--neon-gradient);
-            color: #ffffff;
-            border-color: transparent;
-            transform: translateY(-2px) scale(1.02);
-            box-shadow: 0 10px 26px rgba(99, 102, 241, 0.4);
-        }
-
         /* ==============================================================================
-           SECTION 13: MODALS - TEAM + GENERIC
+           SECTION 13: GENERIC MODALS
            ============================================================================== */
         .modal-overlay {
             position: fixed;
@@ -1774,42 +1612,6 @@
         .settings-grid-2, .settings-grid-3 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
         .settings-grid-3 { grid-template-columns: repeat(3, 1fr); }
         .modal-footer { padding: 14px 22px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 10px; background: var(--bg-side); flex-shrink: 0; }
-
-        .team-modal-grid {
-            display: grid;
-            grid-template-columns: repeat(2, 1fr);
-            gap: 18px;
-            padding: 6px 0;
-        }
-        .team-profile-card {
-            background: var(--bg-surface);
-            border: 1px solid var(--border);
-            border-radius: 16px;
-            padding: 22px 24px;
-            display: flex; gap: 16px; align-items: flex-start;
-            transition: all 0.25s ease;
-            position: relative;
-        }
-        .team-profile-card:hover {
-            border-color: var(--accent-cyan);
-            transform: translateY(-2px);
-            box-shadow: var(--card-shadow-hover);
-        }
-        .team-profile-avatar {
-            width: 56px; height: 56px; border-radius: 14px;
-            display: flex; align-items: center; justify-content: center;
-            font-size: 1.4rem; font-weight: 800; color: #fff;
-            flex-shrink: 0;
-            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
-        }
-        .team-profile-info { display: flex; flex-direction: column; gap: 5px; flex: 1; min-width: 0; }
-        .team-profile-role { font-size: 0.74rem; font-weight: 800; color: var(--accent-cyan); text-transform: uppercase; letter-spacing: 0.4px; }
-        .team-profile-name { font-size: 1.05rem; font-weight: 800; color: var(--text-primary); line-height: 1.35; word-break: break-word; }
-        .team-profile-dept { font-size: 0.82rem; color: var(--text-secondary); }
-        .team-profile-expertise { font-size: 0.84rem; color: var(--text-secondary); line-height: 1.6; margin-top: 6px; }
-        .team-profile-badge { display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border-radius: 6px; font-size: 0.72rem; font-weight: 700; margin-top: 6px; width: fit-content; }
-        .badge-developer { background: rgba(6, 182, 212, 0.12); color: var(--accent-cyan); border: 1px solid rgba(6, 182, 212, 0.3); }
-        .badge-advisor { background: rgba(99, 102, 241, 0.12); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.3); }
 
         /* ==============================================================================
            SECTION 14: MARKDOWN BODY + CHAT BUBBLES + LINK CARDS
@@ -1935,6 +1737,67 @@
         }
 
         .user-edit-form { display: flex; flex-direction: column; gap: 8px; width: 100%; min-width: 100%; }
+        .user-edit-attachments {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            max-height: 190px;
+            overflow-y: auto;
+        }
+        .user-edit-attachments-label,
+        .user-edit-attachments-empty {
+            color: var(--text-secondary);
+            font-size: 0.74rem;
+            line-height: 1.4;
+        }
+        .user-edit-attachment {
+            position: relative;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            min-width: 0;
+            width: 100%;
+        }
+        .user-edit-attachment .user-link-card {
+            flex: 1;
+            min-width: 0;
+            margin: 0;
+            padding-right: 44px;
+        }
+        .user-edit-file-attachment {
+            padding: 6px 44px 6px 9px;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            background: rgba(var(--shadow-rgb), 0.25);
+            color: var(--text-primary);
+            font-size: 0.78rem;
+        }
+        .user-edit-file-attachment > span {
+            flex: 1;
+            overflow-wrap: anywhere;
+        }
+        .user-edit-file-attachment img {
+            width: 38px;
+            height: 38px;
+            border-radius: 5px;
+            object-fit: cover;
+        }
+        .user-edit-attachment-remove {
+            position: absolute;
+            top: 4px;
+            right: 4px;
+            z-index: 1;
+            width: 32px;
+            height: 32px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            border: 1px solid rgba(239, 68, 68, 0.42);
+            border-radius: 8px;
+            background: rgba(239, 68, 68, 0.12);
+            color: #ef4444;
+            cursor: pointer;
+        }
         .user-edit-textarea {
             width: 100% !important; background: rgba(0, 0, 0, 0.4); border: 1px solid var(--border-highlight);
             color: #ffffff; padding: 10px 12px; border-radius: 8px; font-size: 0.92rem; resize: none;
@@ -1988,6 +1851,45 @@
         /* ==============================================================================
            SECTION 16: SOURCES ACCORDION
            ============================================================================== */
+        details.thinking-accordion {
+            margin: 0 0 14px;
+            border: 1px solid var(--border);
+            border-left: 3px solid var(--accent-cyan);
+            border-radius: 10px;
+            background: var(--bg-card);
+            overflow: hidden;
+        }
+        details.thinking-accordion summary {
+            display: flex;
+            align-items: center;
+            gap: 9px;
+            padding: 10px 13px;
+            color: var(--text-primary);
+            cursor: pointer;
+            font-size: 0.84rem;
+            font-weight: 700;
+            list-style: none;
+        }
+        details.thinking-accordion summary::-webkit-details-marker { display: none; }
+        .thinking-summary-label { flex: 1; min-width: 0; }
+        .thinking-elapsed {
+            color: var(--text-muted);
+            font: 0.72rem "JetBrains Mono", monospace;
+            white-space: nowrap;
+        }
+        .thinking-content {
+            max-height: 260px;
+            overflow: auto;
+            padding: 2px 14px 12px;
+            border-top: 1px solid var(--border);
+            color: var(--text-secondary);
+            font-size: 0.82rem;
+            line-height: 1.55;
+            overflow-wrap: anywhere;
+        }
+        .thinking-content > :first-child { margin-top: 9px; }
+        .thinking-content > :last-child { margin-bottom: 0; }
+
         details.sources-accordion {
             margin-top: 18px;
             background: var(--bg-card);
@@ -2672,7 +2574,6 @@
         #reportModal { z-index: 320 !important; }
         #commentReportModal { z-index: 330 !important; }
         #adminBanModal { z-index: 340 !important; }
-        #teamModal { z-index: 260 !important; }
 
         .admin-stat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 14px; }
         .admin-stat-box { background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; display: flex; align-items: center; gap: 12px; }
@@ -2707,8 +2608,6 @@
            ============================================================================== */
         @media (max-width: 1024px) {
             .bento-span-7, .bento-span-8, .bento-span-5, .bento-span-4 { grid-column: span 6; }
-            .benchmark-metrics-hud { grid-template-columns: repeat(2, 1fr); gap: 18px; }
-            .team-modal-grid { grid-template-columns: 1fr; }
         }
 
         @media (max-width: 768px) {
@@ -2792,9 +2691,6 @@
                 display: none;
             }
 
-            .benchmark-metrics-hud { grid-template-columns: repeat(2, 1fr); gap: 16px; padding: 16px 4px; }
-            .hud-metric-number { font-size: 2.2rem; }
-
             .feedback-action-bar { display: flex; flex-direction: row; justify-content: center; align-items: center; gap: 6px; margin-top: 10px; padding-top: 8px; width: 100%; flex-wrap: nowrap; }
             .action-icon-btn { width: 36px; height: 36px; min-height: 36px; font-size: 0.9rem; }
             .action-icon-btn::after { display: none !important; }
@@ -2841,7 +2737,7 @@
 
         @media (hover: none) and (pointer: coarse) {
             .topbar-theme-btn, .bento-card, .pipeline-step-item,
-            .history-item-card, .action-icon-btn, .team-profile-card {
+            .history-item-card, .action-icon-btn {
                 transform: none !important;
                 transition: opacity 0.25s ease, background-color 0.25s ease, border-color 0.25s ease !important;
             }
@@ -2958,7 +2854,6 @@
             .session-tab-item { gap: 6px; padding: 7px 9px; font-size: 0.76rem; }
             .session-add-btn { gap: 5px; padding: 7px 10px; font-size: 0.76rem; }
             .chat-area { gap: 12px; }
-            .benchmark-metrics-hud { grid-template-columns: 1fr 1fr; }
         }
 
         @media (prefers-reduced-motion: reduce) {
@@ -3604,8 +3499,6 @@
         .bento-card,
         .pipeline-open-section,
         .about-apps-section,
-        .team-profile-card,
-        .team-profile-banner-section,
         .app-flex-card {
             border: 1px solid var(--border);
             border-radius: 2px;
@@ -3613,42 +3506,6 @@
             box-shadow: none;
             backdrop-filter: none;
             -webkit-backdrop-filter: none;
-        }
-
-        .team-profile-banner-section {
-            padding: clamp(20px, 3vw, 36px);
-        }
-
-        .team-profile-banner-section::before {
-            display: none !important;
-            content: none !important;
-        }
-
-        .team-banner-title {
-            font: italic 400 clamp(1.7rem, 3vw, 2.5rem)/1 "Instrument Serif", serif;
-        }
-
-        .team-banner-title i {
-            color: var(--accent-cyan);
-        }
-
-        .team-open-modal-btn {
-            padding: 10px 14px;
-            border: 1px solid var(--border);
-            border-radius: 2px;
-            background: var(--bg-card-hover);
-            color: var(--text-primary);
-            box-shadow: none;
-            backdrop-filter: none;
-            font: 500 0.7rem/1.4 "Geist Mono", monospace;
-            text-transform: uppercase;
-        }
-
-        .team-open-modal-btn:hover {
-            background: var(--accent-cyan);
-            border-color: var(--accent-cyan);
-            color: #050505;
-            box-shadow: none;
         }
 
         .bento-card {
@@ -4229,7 +4086,7 @@
         }
 
         h1, h2, h3, h4, .studio-hero-title, .studio-section-title,
-        .bento-card-title, .team-banner-title, .markdown-body h1,
+        .bento-card-title, .markdown-body h1,
         .markdown-body h2, .markdown-body h3 {
             font-family: "EB Garamond", Georgia, serif !important;
             font-weight: 500;
@@ -4412,8 +4269,7 @@
             border-color: var(--border);
         }
 
-        .studio-section-title,
-        .team-banner-title {
+        .studio-section-title {
             font-family: "EB Garamond", Georgia, serif !important;
             font-style: italic;
             font-size: clamp(2.5rem, 5vw, 4rem);
@@ -4424,8 +4280,6 @@
         .bento-card,
         .pipeline-open-section,
         .about-apps-section,
-        .team-profile-card,
-        .team-profile-banner-section,
         .app-flex-card {
             border-color: var(--border);
             border-radius: 3px;
@@ -5018,16 +4872,6 @@
             text-align: right;
         }
 
-        .hero-team-panel {
-            display: grid;
-            gap: 10px;
-            padding: 14px 16px;
-            border: 1px solid var(--border);
-            border-radius: 4px;
-            background: color-mix(in srgb, var(--bg-card) 74%, transparent);
-            font-family: "Geist Mono", "JetBrains Mono", monospace;
-        }
-
         .hero-architecture-panel {
             display: grid;
             gap: 12px;
@@ -5125,80 +4969,6 @@
         }
 
         .hero-architecture-placeholder[hidden] { display: none; }
-
-        .hero-team-heading {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 12px;
-            color: var(--text-secondary);
-            font-size: 0.76rem;
-            font-weight: 700;
-            letter-spacing: 0.07em;
-            text-transform: uppercase;
-        }
-
-        .hero-team-heading span:last-child {
-            color: var(--accent-cyan);
-        }
-
-        .hero-team-profiles {
-            display: grid;
-            gap: 8px;
-            pointer-events: none;
-        }
-
-        .hero-team-member {
-            display: grid;
-            grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
-            align-items: baseline;
-            column-gap: 10px;
-            row-gap: 2px;
-            padding-top: 8px;
-            border-top: 1px solid var(--border);
-            font-size: 0.68rem;
-        }
-
-        .hero-team-role {
-            color: var(--accent-cyan);
-            font-size: 0.58rem;
-        }
-
-        .hero-team-member strong {
-            overflow: hidden;
-            color: var(--text-primary);
-            font-weight: 600;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
-
-        .hero-team-member > span:last-child {
-            overflow: hidden;
-            color: var(--text-secondary);
-            font-family: "Geist", sans-serif;
-            font-size: 0.64rem;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
-
-        .hero-team-open {
-            justify-self: start;
-            padding: 0;
-            border: 0;
-            background: transparent;
-            color: var(--text-primary);
-            cursor: pointer;
-            font: inherit;
-            font-size: 0.62rem;
-            letter-spacing: 0.05em;
-            text-transform: uppercase;
-            transition: color 180ms ease, transform 180ms ease;
-        }
-
-        .hero-team-open:hover {
-            color: var(--accent-cyan);
-            transform: translateX(3px);
-        }
 
         .studio-hero-section > .studio-floating-dock {
             grid-area: dock;
@@ -5405,8 +5175,6 @@
 
         .studio-hero-section,
         .hero-terminal,
-        .hero-team-panel,
-        .benchmark-showcase-section,
         .pipeline-step-item,
         .bento-card {
             transition: border-color 220ms ease, background-color 220ms ease, transform 220ms ease;
@@ -5417,19 +5185,6 @@
             animation-delay: calc(var(--row-index, 0) * 90ms);
         }
 
-        .hero-team-panel {
-            animation: teamPanelFloat 7s ease-in-out infinite;
-        }
-
-        .benchmark-metrics-hud .hud-metric-item {
-            animation: metricLift 5s ease-in-out infinite;
-            animation-delay: calc(var(--row-index, 0) * -700ms);
-        }
-
-        .benchmark-metrics-hud .hud-metric-item:nth-child(2) { animation-delay: -1.25s; }
-        .benchmark-metrics-hud .hud-metric-item:nth-child(3) { animation-delay: -2.5s; }
-        .benchmark-metrics-hud .hud-metric-item:nth-child(4) { animation-delay: -3.75s; }
-
         @keyframes sectionReveal {
             from { opacity: 0.35; transform: translateY(28px); }
             to { opacity: 1; transform: translateY(0); }
@@ -5438,16 +5193,6 @@
         @keyframes terminalRowEnter {
             from { opacity: 0; transform: translateX(10px); }
             to { opacity: 1; transform: translateX(0); }
-        }
-
-        @keyframes teamPanelFloat {
-            0%, 100% { transform: translateY(0); }
-            50% { transform: translateY(-4px); }
-        }
-
-        @keyframes metricLift {
-            0%, 100% { transform: translateY(0); }
-            50% { transform: translateY(-5px); }
         }
 
         .about-apps-section .apps-hover-flex {
@@ -5777,10 +5522,6 @@
                 font-size: clamp(4.5rem, 18vw, 7rem);
             }
 
-            .hero-team-member {
-                grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.4fr);
-            }
-
             .about-apps-section .apps-hover-flex {
                 width: auto;
                 height: auto;
@@ -5864,6 +5605,165 @@
             }
         }
 
+        .guided-tour-layer {
+            position: fixed;
+            inset: 0;
+            z-index: 30001;
+            pointer-events: auto;
+        }
+        .guided-tour-spotlight {
+            position: fixed;
+            border: 2px solid var(--accent-cyan);
+            border-radius: 12px;
+            box-shadow: 0 0 0 9999px rgba(2, 6, 23, 0.72), 0 0 24px rgba(34, 211, 238, 0.42);
+            pointer-events: none;
+            transition: none;
+        }
+        .guided-tour-layer.is-unfocused::before {
+            content: "";
+            position: fixed;
+            inset: 0;
+            background: rgba(2, 6, 23, 0.72);
+            pointer-events: none;
+        }
+        .guided-tour-stable-target,
+        .guided-tour-stable-target * {
+            animation: none !important;
+            transition: none !important;
+            scroll-behavior: auto !important;
+        }
+        html.guided-tour-scroll-instant,
+        html.guided-tour-scroll-instant * {
+            scroll-behavior: auto !important;
+        }
+        .guided-tour-card {
+            position: fixed;
+            left: 10px;
+            z-index: 1;
+            width: min(460px, calc(100vw - 20px));
+            max-width: calc(100vw - 20px);
+            max-height: calc(100dvh - 24px);
+            overflow-y: auto;
+            overscroll-behavior: contain;
+            padding: 18px 20px 14px;
+            border: 1px solid var(--border-highlight);
+            border-radius: 16px;
+            background: var(--bg-card);
+            color: var(--text-primary);
+            box-shadow: 0 18px 54px rgba(0, 0, 0, 0.42);
+            transform: none;
+        }
+        .guided-tour-progress {
+            height: 4px;
+            margin: -18px -20px 14px;
+            overflow: hidden;
+            background: var(--bg-side);
+        }
+        .guided-tour-progress > span {
+            display: block;
+            height: 100%;
+            background: var(--accent-cyan);
+            transition: width 180ms ease;
+        }
+        .guided-tour-count {
+            margin-bottom: 5px;
+            color: var(--accent-cyan);
+            font-size: 0.72rem;
+            font-weight: 800;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+        }
+        .guided-tour-part {
+            margin-bottom: 4px;
+            color: var(--text-secondary);
+            font-size: 0.68rem;
+            font-weight: 800;
+            letter-spacing: 0.05em;
+        }
+        .guided-tour-title {
+            margin: 0 0 7px;
+            font-size: 1.05rem;
+            font-weight: 800;
+        }
+        .guided-tour-description {
+            margin: 0;
+            color: var(--text-secondary);
+            font-size: 0.86rem;
+            line-height: 1.55;
+        }
+        .guided-tour-links {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-top: 10px;
+        }
+        .guided-tour-links:empty { display: none; }
+        .guided-tour-links a {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            min-height: 36px;
+            padding: 7px 10px;
+            border: 1px solid var(--border-highlight);
+            border-radius: 8px;
+            color: var(--accent-cyan);
+            font-size: 0.78rem;
+            font-weight: 700;
+            line-height: 1.35;
+            text-decoration: none;
+        }
+        .guided-tour-links a::after { content: "↗"; }
+        .guided-tour-controls {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin-top: 15px;
+            position: sticky;
+            bottom: 0;
+            z-index: 2;
+            padding-top: 8px;
+            background: var(--bg-card);
+        }
+        .guided-tour-controls button {
+            min-height: 38px;
+            padding: 8px 12px;
+            border: 1px solid var(--border);
+            border-radius: 9px;
+            background: var(--bg-side);
+            color: var(--text-primary);
+            font: inherit;
+            font-size: 0.8rem;
+            font-weight: 700;
+            cursor: pointer;
+        }
+        .guided-tour-controls button:focus-visible {
+            outline: 2px solid var(--accent-cyan);
+            outline-offset: 2px;
+        }
+        .guided-tour-controls .guided-tour-next {
+            border-color: transparent;
+            background: var(--accent-cyan);
+            color: #04202a;
+        }
+        .guided-tour-controls .guided-tour-exit {
+            margin-right: auto;
+            border-color: transparent;
+            background: transparent;
+            color: var(--text-secondary);
+        }
+        @media (max-width: 760px) {
+            .guided-tour-card {
+                width: calc(100vw - 20px);
+                max-width: calc(100vw - 20px);
+                padding: 15px 16px 12px;
+                border-radius: 13px;
+            }
+            .guided-tour-progress { margin: -15px -16px 12px; }
+            .guided-tour-controls { margin-top: 12px; }
+            .guided-tour-controls button { min-height: 42px; }
+        }
+
     </style>
 </head>
 <body data-theme="dark" class="poster-mode">
@@ -5924,7 +5824,7 @@
             <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.6 9a2.5 2.5 0 1 1 4.7 1.2c-.8 1.3-2.3 1.4-2.3 3.3M12 17.2h.01"/></svg>
             <span>Hướng dẫn sử dụng</span>
         </li>
-        <li class="nav-item" onclick="triggerGuardedSettings(); closeMobileSidebar();">
+        <li class="nav-item" id="nav-settings" onclick="triggerGuardedSettings(); closeMobileSidebar();">
             <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h10M18 18h2"/><circle cx="16" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="18" r="2"/></svg>
             <span>Cấu hình hệ thống</span>
         </li>
@@ -6033,7 +5933,7 @@
                             </div>
                             <div class="hero-terminal-row" style="--row-index: 2">
                                 <span class="hero-terminal-key">NGUỒN TIN</span>
-                                <span class="hero-terminal-value">DuckDuckGo + Web Scraping</span>
+                                <span class="hero-terminal-value">Exa Agent (Verified Grounding)</span>
                                 <span class="hero-terminal-state">WEB</span>
                             </div>
                             <div class="hero-terminal-row" style="--row-index: 3">
@@ -6048,22 +5948,6 @@
                             </div>
                         </div>
                     </aside>
-                    <section class="hero-team-panel" aria-label="Đội ngũ phát triển dự án">
-                        <div class="hero-team-heading">
-                            <span>Đội ngũ dự án</span>
-                            <span>FactAI / Research</span>
-                        </div>
-                        <div class="hero-team-profiles" id="heroTeamProfiles" aria-live="polite">
-                            <div class="hero-team-member">
-                                <span class="hero-team-role">Đang tải</span>
-                                <strong>Hồ sơ đội ngũ</strong>
-                                <span>Vui lòng chờ</span>
-                            </div>
-                        </div>
-                        <button type="button" class="hero-team-open" onclick="openTeamModal()">
-                            Xem hồ sơ đầy đủ <span aria-hidden="true">→</span>
-                        </button>
-                    </section>
                     <section class="hero-architecture-panel" aria-label="Tổng quan kiến trúc hệ thống">
                         <div class="hero-architecture-heading">
                             <span>Tổng quan kiến trúc</span>
@@ -6090,27 +5974,27 @@
 
                 <div class="studio-floating-dock">
                     <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" style="color:var(--accent-cyan); font-size:1.15rem;"><path d="m12 3 1.4 5.6L19 10l-5.6 1.4L12 17l-1.4-5.6L5 10l5.6-1.4zM19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>
-                    <input type="text" class="studio-dock-input" id="heroQuickInput" placeholder="Nhập câu tuyên bố, dán link báo chí hoặc liên kết MXH cần kiểm chứng...">
+                    <input type="text" class="studio-dock-input" id="heroQuickInput" placeholder="Nhập câu tuyên bố hoặc dán đường dẫn bài báo cần kiểm chứng...">
                     <button type="button" class="studio-dock-send-btn" id="heroQuickSubmitBtn" onclick="submitHeroQuickTry()" aria-label="Kiểm duyệt tức thì">
                         <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
                     </button>
                 </div>
 
                 <div class="studio-chips-row">
-                    <button type="button" class="studio-prompt-chip" onclick="setHeroSample('Nvidia lên kế hoạch sản xuất rtx spark')">
-                        <i class="fa-solid fa-microchip"></i> <span>Nvidia RTX Spark SoC</span>
+                    <button type="button" class="studio-prompt-chip" onclick="setHeroSample('Nếu trời mưa thì mặt đường ướt; mặt đường đang ướt. Có thể kết luận trời mưa không?')">
+                        <i class="fa-solid fa-diagram-project"></i> <span>Suy luận logic</span>
                     </button>
-                    <button type="button" class="studio-prompt-chip" onclick="setHeroSample('Intel không thể sản xuất dGPU cho gaming')">
-                        <i class="fa-solid fa-gamepad"></i> <span>Intel Celestial dGPU</span>
+                    <button type="button" class="studio-prompt-chip" onclick="setHeroSample('Mọi hình vuông đều là hình chữ nhật. ABCD là hình vuông. Kết luận nào chắc chắn đúng?')">
+                        <i class="fa-solid fa-puzzle-piece"></i> <span>Bài toán logic</span>
                     </button>
-                    <button type="button" class="studio-prompt-chip" onclick="setHeroSample('AMD là nhà sản xuất iGPU tốt nhất hiện nay')">
-                        <i class="fa-solid fa-bolt"></i> <span>AMD Radeon 780M iGPU</span>
+                    <button type="button" class="studio-prompt-chip" onclick="setHeroSample('Vì sao nước muối dẫn điện tốt hơn nước tinh khiết? Hãy giải thích bằng vai trò của ion.')">
+                        <i class="fa-solid fa-flask"></i> <span>Kiến thức khoa học</span>
                     </button>
-                    <button type="button" class="studio-prompt-chip" onclick="setHeroSample('Dấu vết can thiệp Deepfake trong video mượn tiền')">
-                        <i class="fa-solid fa-user-secret"></i> <span>Phát hiện Deepfake Video</span>
+                    <button type="button" class="studio-prompt-chip" onclick="setHeroSample('Định luật bảo toàn khối lượng có còn đúng khi phản ứng tạo khí trong bình hở? Giải thích điều kiện đo.')">
+                        <i class="fa-solid fa-atom"></i> <span>Phương pháp KHKT</span>
                     </button>
-                    <button type="button" class="studio-prompt-chip" onclick="setHeroSample('Phân tích giọng nói AI trong tệp ghi âm cuộc gọi lừa đảo')">
-                        <i class="fa-solid fa-microphone-lines"></i> <span>Giám định giọng nói AI</span>
+                    <button type="button" class="studio-prompt-chip" onclick="setHeroSample('Bộ Giáo dục và Đào tạo đã công bố kết quả Cuộc thi khoa học kỹ thuật cấp quốc gia năm 2025 chưa? Hãy đối chiếu nguồn chính thức.')">
+                        <i class="fa-solid fa-newspaper"></i> <span>Tin KHKT</span>
                     </button>
                 </div>
 
@@ -6258,7 +6142,7 @@
                                 <div class="pipeline-step-body">
                                     <p>{{ABOUT_STEP_3_BODY}}</p>
                                     <div class="pipeline-tech-chips">
-                                        <span class="tech-pill">DuckDuckGo Search</span>
+                                        <span class="tech-pill">Exa Agent API</span>
                                         <span class="tech-pill">Real-time Cross-check</span>
                                         <span class="tech-pill">Domain Hierarchy</span>
                                     </div>
@@ -6364,98 +6248,6 @@
                 </div>
             </div>
 
-            <!-- ============================================================================== -->
-            <!-- BORDER-FREE MINIMALIST HUD - BÁO CÁO CHỈ SỐ (TÍNH NĂNG ĐỘT PHÁ)                -->
-            <!-- ============================================================================== -->
-            <div class="benchmark-showcase-section" id="benchmarkShowcaseSection">
-                <div class="benchmark-header">
-                    <div class="benchmark-title">
-                        <i class="fa-solid fa-chart-line motion-icon"></i>
-                        <span>Báo Cáo Kiểm Thử Năng Lực Mô Hình (Model Benchmark Report)</span>
-                    </div>
-                    <span style="font-size:0.74rem; color:var(--text-secondary); font-family:'JetBrains Mono', monospace;">
-                        <span id="benchmarkDatasetCount">Chưa có dữ liệu benchmark</span>
-                    </span>
-                </div>
-
-                <div class="benchmark-image-wrapper" id="benchmarkImageWrapper" style="display:none;" onclick="openMediaLightbox('/factai_benchmark_report.png', 'image')" title="Bấm để phóng to xem chi tiết báo cáo">
-                    <img src="/factai_benchmark_report.png" class="benchmark-img" alt="Ma trận nhầm lẫn chuẩn hóa của FactAI Shield">
-                    <div class="benchmark-overlay-hint">
-                        <i class="fa-solid fa-magnifying-glass-plus"></i> Bấm để phóng to Lightbox
-                    </div>
-                </div>
-
-                <div class="benchmark-metrics-hud">
-                    <div class="hud-metric-item">
-                        <div class="hud-metric-number hud-emerald" id="benchmarkMacroF1">—</div>
-                        <div class="hud-metric-label">Macro-F1 Score</div>
-                        <div class="hud-metric-sublabel">4 nhãn kết luận</div>
-                    </div>
-                    <div class="hud-metric-item">
-                        <div class="hud-metric-number hud-cyan" id="benchmarkBalancedAccuracy">—</div>
-                        <div class="hud-metric-label">Balanced Accuracy</div>
-                        <div class="hud-metric-sublabel">4 nhãn kết luận</div>
-                    </div>
-                    <div class="hud-metric-item">
-                        <div class="hud-metric-number hud-indigo" id="benchmarkMAE">—</div>
-                        <div class="hud-metric-label">MAE</div>
-                        <div class="hud-metric-sublabel">Mean Absolute Error · điểm 1-10</div>
-                    </div>
-                    <div class="hud-metric-item">
-                        <div class="hud-metric-number hud-amber" id="benchmarkQWK">—</div>
-                        <div class="hud-metric-label">Quadratic Weighted Kappa</div>
-                        <div class="hud-metric-sublabel">QWK · điểm 1-10</div>
-                    </div>
-                    <div class="hud-metric-item">
-                        <div class="hud-metric-number hud-cyan" id="benchmarkAverageResponseTime">—</div>
-                        <div class="hud-metric-label">Thời gian phản hồi TB</div>
-                        <div class="hud-metric-sublabel">Thời gian xử lý mỗi mẫu</div>
-                    </div>
-                </div>
-                <div id="benchmarkDataStatus" role="status" style="font-size:0.78rem; color:var(--text-muted);">
-                    Đang tải số liệu benchmark...
-                </div>
-            </div>
-            <script>
-                (async function loadBenchmarkMetrics() {
-                    const status = document.getElementById('benchmarkDataStatus');
-                    const imageWrapper = document.getElementById('benchmarkImageWrapper');
-                    try {
-                        const response = await fetch('/api/benchmark-metrics', { cache: 'no-store' });
-                        if (response.status === 404) {
-                            status.textContent = 'Chưa có kết quả benchmark thực tế.';
-                            return;
-                        }
-                        if (!response.ok) {
-                            throw new Error(`HTTP ${response.status}`);
-                        }
-                        const data = await response.json();
-                        const percent = value => Number.isFinite(value) ? `${(value * 100).toFixed(2)}%` : 'N/A';
-                        const number = value => Number.isFinite(value) ? value.toFixed(3) : 'N/A';
-                        document.getElementById('benchmarkMacroF1').textContent = percent(data.macro_f1_score);
-                        document.getElementById('benchmarkBalancedAccuracy').textContent = percent(data.balanced_accuracy);
-                        document.getElementById('benchmarkMAE').textContent = number(data.mae_score);
-                        document.getElementById('benchmarkQWK').textContent = number(data.quadratic_weighted_kappa);
-                        document.getElementById('benchmarkAverageResponseTime').textContent =
-                            Number.isFinite(data.average_response_time_seconds)
-                                ? `${data.average_response_time_seconds.toFixed(2)} s`
-                                : 'N/A';
-                        document.getElementById('benchmarkDatasetCount').textContent =
-                            `Tập dữ liệu: ${data.evaluated}/${data.total_cases} mẫu đã đánh giá`;
-                        if (data.has_confusion_matrix) {
-                            const image = imageWrapper.querySelector('img');
-                            image.src = `/factai_benchmark_report.png?t=${encodeURIComponent(data.generated_at || '')}`;
-                            image.onerror = () => { imageWrapper.style.display = 'none'; };
-                            imageWrapper.style.display = 'flex';
-                        }
-                        status.textContent = `Kết quả lần chạy gần nhất: ${data.generated_at || 'không rõ thời gian'}`;
-                    } catch (error) {
-                        status.textContent = 'Không thể tải số liệu benchmark.';
-                        console.error('Không thể tải số liệu benchmark:', error);
-                    }
-                })();
-            </script>
-
         </div> <!-- KẾT THÚC #digitalPoster -->
 
         <!-- BÀN LÀM VIỆC WORKSPACE -->
@@ -6516,8 +6308,8 @@
                 <button type="button" class="filter-badge-btn pill-filter-item" data-verdict="SAI" onclick="setForumFilter('SAI', this)">
                     <span>🔴 SAI</span>
                 </button>
-                <button type="button" class="filter-badge-btn pill-filter-item" data-verdict="CÓ CĂN CỨ" onclick="setForumFilter('CÓ CĂN CỨ', this)">
-                    <span>🔵 CÓ CĂN CỨ</span>
+                <button type="button" class="filter-badge-btn pill-filter-item" data-verdict="ĐÚNG MỘT PHẦN" onclick="setForumFilter('ĐÚNG MỘT PHẦN', this)">
+                    <span>🔵 ĐÚNG MỘT PHẦN</span>
                 </button>
                 <button type="button" class="filter-badge-btn pill-filter-item" data-verdict="CHƯA THỂ XÁC ĐỊNH" onclick="setForumFilter('CHƯA THỂ XÁC ĐỊNH', this)">
                     <span>🟡 CHƯA THỂ XÁC ĐỊNH</span>
@@ -6590,8 +6382,8 @@
                 <button type="button" class="filter-badge-btn pill-filter-item" data-verdict="SAI" onclick="setHistoryFilter('SAI', this)">
                     <span>🔴 SAI</span>
                 </button>
-                <button type="button" class="filter-badge-btn pill-filter-item" data-verdict="CÓ CĂN CỨ" onclick="setHistoryFilter('CÓ CĂN CỨ', this)">
-                    <span>🔵 CÓ CĂN CỨ</span>
+                <button type="button" class="filter-badge-btn pill-filter-item" data-verdict="ĐÚNG MỘT PHẦN" onclick="setHistoryFilter('ĐÚNG MỘT PHẦN', this)">
+                    <span>🔵 ĐÚNG MỘT PHẦN</span>
                 </button>
                 <button type="button" class="filter-badge-btn pill-filter-item" data-verdict="CHƯA THỂ XÁC ĐỊNH" onclick="setHistoryFilter('CHƯA THỂ XÁC ĐỊNH', this)">
                     <span>🟡 CHƯA THỂ XÁC ĐỊNH</span>
@@ -7035,7 +6827,7 @@
                 </div>
                 <div class="form-group">
                     <label for="regFullname">HỌ VÀ TÊN (TÙY CHỌN)</label>
-                    <input type="text" id="regFullname" class="form-control" placeholder="Ví dụ: Võ Nguyễn Đăng Khôi..." autocomplete="name">
+                    <input type="text" id="regFullname" class="form-control" placeholder="Nhập họ và tên..." autocomplete="name">
                 </div>
                 <div class="form-group">
                     <label for="regEmail">ĐỊA CHỈ EMAIL GMAIL</label>
@@ -7190,28 +6982,80 @@
 
         <div class="settings-nav">
             <button type="button" class="tab-btn active" id="tabBtnGeneral" onclick="switchTab('tab-general', this)"><i class="fa-solid fa-microchip"></i> <span>Mô Hình & Key</span></button>
+            <button type="button" class="tab-btn" id="tabBtnExaSearch" onclick="switchTab('tab-exa-search', this)"><i class="fa-solid fa-magnifying-glass"></i> <span>Exa Agent</span></button>
             <button type="button" class="tab-btn" id="tabBtnQuota" onclick="switchTab('tab-quota', this)"><i class="fa-solid fa-gauge-high"></i> <span>Giới Hạn & Quota</span></button>
         </div>
 
         <div class="modal-body">
             <div class="tab-content active" id="tab-general">
                 <div style="background: rgba(6, 182, 212, 0.07); border: 1px solid var(--border-highlight); padding: 10px 12px; border-radius: 8px; font-size: 0.8rem; color: var(--text-primary); line-height: 1.5;">
-                    <i class="fa-solid fa-shield-halved" style="color: var(--accent-cyan);"></i> <strong>Lưu ý:</strong> Nhập OpenRouter API Key cá nhân; DuckDuckGo Search không yêu cầu khóa API.
+                    <i class="fa-solid fa-shield-halved" style="color: var(--accent-cyan);"></i> <strong>Lưu ý:</strong> Để kiểm duyệt, hãy cấu hình OpenRouter API Key.
                 </div>
                 <div class="form-group">
                     <label for="cfgModel">MÔ HÌNH DỰ TOÁN (MODEL)</label>
                     <input type="text" id="cfgModel" class="form-control" placeholder="google/gemma-4-26b-a4b-it">
                 </div>
                 <div class="form-group">
-                    <label for="cfgApiKey">OPENROUTER API KEY <span style="color:#ef4444;">* (BẮT BUỘC)</span></label>
+                    <label for="cfgOpenRouterApiKey">OpenRouter API Key <span style="color:#ef4444;">* (BẮT BUỘC)</span></label>
                     <div class="input-password-wrapper">
-                        <input type="password" id="cfgApiKey" class="form-control" placeholder="Nhập OpenRouter API Key cá nhân của bạn...">
-                        <i class="fa-solid fa-eye motion-icon" id="toggleApiIcon" onclick="toggleApiKeyVisibility('cfgApiKey', 'toggleApiIcon')"></i>
+                        <input type="password" id="cfgOpenRouterApiKey" class="form-control" placeholder="Nhập OpenRouter API Key cá nhân của bạn..." required>
+                        <i class="fa-solid fa-eye motion-icon" id="toggleApiIcon" onclick="toggleApiKeyVisibility('cfgOpenRouterApiKey', 'toggleApiIcon')"></i>
                     </div>
+                    <small class="form-hint">Tạo key tại <a href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener noreferrer">OpenRouter → Settings → Keys</a>, sao chép và dán tại đây. Không chia sẻ key; tùy model, tài khoản có thể cần credit.</small>
                 </div>
                 <div class="form-group">
                     <label for="cfgPrompt">CHỈ THỊ NGUYÊN TẮC (SYSTEM PROMPT)</label>
                     <textarea id="cfgPrompt" class="form-control" rows="4" placeholder="Nhập chỉ thị hệ thống..."></textarea>
+                </div>
+            </div>
+
+            <div class="tab-content" id="tab-exa-search">
+                <div style="background: rgba(6, 182, 212, 0.07); border: 1px solid var(--border-highlight); padding: 10px 12px; border-radius: 8px; font-size: 0.8rem; color: var(--text-primary); line-height: 1.5; margin-bottom: 12px;">
+                    <i class="fa-solid fa-shield-halved" style="color: var(--accent-cyan);"></i>
+                    Exa Agent tự tìm kiếm nhiều bước, đọc nguồn và trả kết quả xác minh có cấu trúc cùng citations grounding. Hệ thống đối chiếu trạng thái đúng tại thời điểm nhận prompt.
+                </div>
+                <div class="form-group">
+                    <label for="cfgExaApiKey">Exa API Key <span style="color:#ef4444;">* (BẮT BUỘC KHI TÌM NGUỒN)</span></label>
+                    <div class="input-password-wrapper">
+                        <input type="password" id="cfgExaApiKey" class="form-control" placeholder="Nhập Exa API Key cá nhân của bạn...">
+                        <i class="fa-solid fa-eye motion-icon" id="toggleExaApiIcon" onclick="toggleApiKeyVisibility('cfgExaApiKey', 'toggleExaApiIcon')"></i>
+                    </div>
+                    <small class="form-hint">Lấy API Key tại <a href="https://dashboard.exa.ai/api-keys" target="_blank" rel="noopener noreferrer">Exa Dashboard</a>; gói miễn phí có $10/tháng và không cần thẻ thanh toán.</small>
+                </div>
+                <div class="form-group">
+                    <label for="cfgExaAgentEffort">EXA AGENT EFFORT</label>
+                    <select id="cfgExaAgentEffort" class="form-control">
+                        <option value="minimal">minimal — Nhanh nhất, độ sâu thấp</option>
+                        <option value="low">low — Nhanh, tiết kiệm</option>
+                        <option value="medium">medium — Cân bằng (khuyến nghị)</option>
+                        <option value="high">high — Đối chiếu sâu hơn, tốn thời gian/chi phí</option>
+                        <option value="xhigh">xhigh — Nghiên cứu rất sâu, tốn nhiều thời gian/chi phí</option>
+                        <option value="auto">auto — Tự điều chỉnh; áp dụng trần chi phí bên dưới</option>
+                    </select>
+                    <small class="form-hint">Effort cao hơn cho phép tìm kiếm và đối chiếu sâu hơn nhưng thường tăng thời gian và chi phí.</small>
+                </div>
+                <div class="form-group">
+                    <label for="cfgExaMaxResults">SỐ KẾT QUẢ TỐI ĐA (1–20)</label>
+                    <input type="number" id="cfgExaMaxResults" class="form-control" min="1" max="20" value="5">
+                </div>
+                <div class="form-group">
+                    <label for="cfgExaAgentTimeoutSeconds">THỜI GIAN CHỜ EXA AGENT (GIÂY)</label>
+                    <input type="number" id="cfgExaAgentTimeoutSeconds" class="form-control" min="15" max="900" step="5" value="120">
+                    <small class="form-hint">Run Agent được theo dõi đến tối đa thời gian này; mặc định 120 giây.</small>
+                </div>
+                <div class="form-group">
+                    <label for="cfgExaAgentMaxCostDollars">TRẦN CHI PHÍ (USD, KHI EFFORT = AUTO)</label>
+                    <input type="number" id="cfgExaAgentMaxCostDollars" class="form-control" min="1" max="100" step="0.5" value="1">
+                    <small class="form-hint">Exa yêu cầu giới hạn budget tối thiểu 1 USD khi dùng effort auto.</small>
+                </div>
+                <div class="form-group">
+                    <label for="cfgExaIncludeDomains">TÊN MIỀN ƯU TIÊN (CÁCH NHAU BẰNG DẤU PHẨY)</label>
+                    <input type="text" id="cfgExaIncludeDomains" class="form-control" placeholder="chinhphu.vn, vtv.vn">
+                </div>
+                <div class="form-group">
+                    <label for="cfgExaExcludeDomains">TÊN MIỀN LOẠI TRỪ (CÁCH NHAU BẰNG DẤU PHẨY)</label>
+                    <input type="text" id="cfgExaExcludeDomains" class="form-control" placeholder="facebook.com, fb.com, tiktok.com, youtube.com, youtu.be, threads.net, twitter.com, x.com, reddit.com, instagram.com, zalo.me, telegram.org, t.me, weibo.com, douyin.com, pinterest.com, linkedin.com">
+                    <small class="form-hint">Mặc định chặn các nền tảng mạng xã hội để đảm bảo độ tin cậy nguồn đối chứng. Xóa toàn bộ danh sách nếu muốn bỏ loại trừ.</small>
                 </div>
             </div>
 
@@ -7341,40 +7185,9 @@
             <i class="fa-solid fa-xmark motion-icon" onclick="closeInstruction()" style="cursor:pointer; font-size:1.15rem;" aria-label="Đóng hướng dẫn"></i>
         </div>
         <div class="modal-body markdown-body" id="instructionMdContent" style="line-height: 1.6; font-size: 0.9rem;">Đang tải nội dung hướng dẫn...</div>
-        <div class="modal-footer"><button type="button" class="send-btn" onclick="closeInstruction()">Đóng</button></div>
-    </div>
-</div>
-
-<!-- ====================================================================== -->
-<!-- 🎓 15. MODAL HỒ SƠ ĐỘI NGŨ DỰ ÁN KHKT CHI TIẾT                         -->
-<!-- ====================================================================== -->
-<div class="modal-overlay" id="teamModal">
-    <div class="modal" style="width: 800px;">
-        <div class="modal-header">
-            <h3 style="font-size: 1.05rem; font-weight: 800; display: flex; align-items: center; gap: 8px;">
-                <i class="fa-solid fa-graduation-cap motion-icon" style="color: var(--accent-cyan);"></i>
-                Hồ Sơ Đơn Vị Dự Thi & Đội Ngũ Nghiên Cứu
-            </h3>
-            <i class="fa-solid fa-xmark motion-icon" onclick="closeTeamModal()" style="cursor:pointer; font-size:1.15rem;" aria-label="Đóng hồ sơ đội ngũ"></i>
-        </div>
-        <div class="modal-body" style="gap: 16px;">
-            <div style="background: rgba(6, 182, 212, 0.08); border: 1px solid var(--border-highlight); border-radius: 12px; padding: 14px 18px; font-size: 0.88rem; line-height: 1.6; color: var(--text-secondary);">
-                <div style="display:flex; align-items:center; gap:10px; margin-bottom:6px;">
-                    <i class="fa-solid fa-circle-info" style="color: var(--accent-cyan);"></i>
-                    <strong style="color: var(--text-primary); font-size: 0.92rem;">FactAI Shield — Dự án Nghiên cứu KHKT cấp THPT</strong>
-                </div>
-                Dự án nghiên cứu và phát triển hệ thống thẩm định dữ liệu đa phương thức và xác minh nguồn tin số. Hồ sơ dưới đây cung cấp thông tin định danh đầy đủ của tác giả học sinh và cố vấn chuyên môn theo quy chế cuộc thi.
-            </div>
-
-            <div class="team-modal-grid" id="teamModalGrid">
-                <div style="grid-column: 1 / -1; text-align: center; padding: 30px; color: var(--text-secondary);">
-                    <i class="fa-solid fa-spinner fa-spin" style="font-size: 1.6rem; color: var(--accent-cyan); margin-bottom: 8px;"></i>
-                    <div>Đang tải thông tin hồ sơ đội ngũ...</div>
-                </div>
-            </div>
-        </div>
-        <div class="modal-footer">
-            <button type="button" class="send-btn" onclick="closeTeamModal()">Đóng</button>
+        <div class="modal-footer" style="justify-content:space-between; flex-wrap:wrap;">
+            <button type="button" class="send-btn" onclick="startGuidedTour()">Bắt đầu hướng dẫn tương tác</button>
+            <button type="button" class="send-btn" onclick="closeInstruction()">Đóng</button>
         </div>
     </div>
 </div>
@@ -7404,7 +7217,7 @@
         }
 
         const cooldowns = new WeakMap();
-        const cooldownMs = 900;
+        const cooldownMs = 1500;
 
         document.addEventListener("click", (event) => {
             if (event.target instanceof HTMLTextAreaElement && event.target.id === "userInput") {
@@ -7414,12 +7227,13 @@
 
         document.addEventListener("click", (event) => {
             if (!(event.target instanceof Element)) return;
-            const button = event.target.closest("button");
-            if (!button || button.disabled) return;
-            if (button.closest("#lightboxContainer.lightbox-architecture")) return;
+            const control = event.target.closest("button, [onclick]");
+            if (!control || control.disabled) return;
+            if (control.closest(".guided-tour-controls")) return;
+            if (control.closest("#lightboxContainer.lightbox-architecture")) return;
 
             const now = performance.now();
-            const blockedUntil = cooldowns.get(button) || 0;
+            const blockedUntil = cooldowns.get(control) || 0;
             if (now < blockedUntil) {
                 event.preventDefault();
                 event.stopImmediatePropagation();
@@ -7427,11 +7241,11 @@
             }
 
             const nextAllowedAt = now + cooldownMs;
-            cooldowns.set(button, nextAllowedAt);
-            button.classList.add("interaction-throttled");
+            cooldowns.set(control, nextAllowedAt);
+            control.classList.add("interaction-throttled");
             window.setTimeout(() => {
-                if (cooldowns.get(button) === nextAllowedAt) {
-                    button.classList.remove("interaction-throttled");
+                if (cooldowns.get(control) === nextAllowedAt) {
+                    control.classList.remove("interaction-throttled");
                 }
             }, cooldownMs);
         }, true);
@@ -7451,14 +7265,31 @@
         let height = 0;
         let frameId = 0;
         let accent = "#ccff00";
+        let previousCenterX = null;
+        let previousCenterY = null;
+        const poster = document.getElementById("digitalPoster");
+
+        const isVisible = () => (
+            section.isConnected
+            && section.offsetParent !== null
+            && document.body.classList.contains("poster-mode")
+            && poster
+            && getComputedStyle(poster).display !== "none"
+        );
 
         const resize = () => {
+            if (!section.isConnected || section.offsetParent === null) return false;
             const bounds = section.getBoundingClientRect();
+            if (bounds.width < 10 || bounds.height < 10) return false;
             const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+            const oldWidth = width;
+            const oldHeight = height;
             width = bounds.width + 64;
             height = bounds.height + 48;
-            canvas.width = Math.round(width * pixelRatio);
-            canvas.height = Math.round(height * pixelRatio);
+            const pixelWidth = Math.round(width * pixelRatio);
+            const pixelHeight = Math.round(height * pixelRatio);
+            if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+            if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
             context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
 
             const headingBounds = heading.getBoundingClientRect();
@@ -7466,23 +7297,38 @@
             const centerY = headingBounds.top - bounds.top + headingBounds.height / 2 + 24;
             const count = Math.min(220, Math.max(96, Math.floor((width * height) / 4700)));
             const concentratedCount = Math.floor(count * 0.86);
+            const changedSignificantly = !oldWidth
+                || Math.abs(width - oldWidth) > Math.max(100, oldWidth * 0.2)
+                || Math.abs(height - oldHeight) > Math.max(80, oldHeight * 0.2);
 
-            particles.length = 0;
-            for (let index = 0; index < count; index += 1) {
-                const concentrated = index < concentratedCount;
-                const radius = Math.sqrt(Math.random());
-                const angle = Math.random() * Math.PI * 2;
-                const spreadX = concentrated ? Math.max(170, headingBounds.width * 0.7) : width * 0.48;
-                const spreadY = concentrated ? Math.max(82, headingBounds.height * 1.6) : height * 0.46;
-                particles.push({
-                    x: concentrated ? centerX + Math.cos(angle) * radius * spreadX : Math.random() * width,
-                    y: concentrated ? centerY + Math.sin(angle) * radius * spreadY : Math.random() * height,
-                    vx: (Math.random() - 0.5) * 0.9,
-                    vy: (Math.random() - 0.5) * 0.9,
-                    radius: Math.random() * 1.3 + 0.55,
-                    alpha: Math.random() * 0.48 + 0.24
+            if (!particles.length || changedSignificantly) {
+                particles.length = 0;
+                for (let index = 0; index < count; index += 1) {
+                    const concentrated = index < concentratedCount;
+                    const radius = Math.sqrt(Math.random());
+                    const angle = Math.random() * Math.PI * 2;
+                    const spreadX = concentrated ? Math.max(170, headingBounds.width * 0.7) : width * 0.48;
+                    const spreadY = concentrated ? Math.max(82, headingBounds.height * 1.6) : height * 0.46;
+                    particles.push({
+                        x: concentrated ? centerX + Math.cos(angle) * radius * spreadX : Math.random() * width,
+                        y: concentrated ? centerY + Math.sin(angle) * radius * spreadY : Math.random() * height,
+                        vx: (Math.random() - 0.5) * 0.9,
+                        vy: (Math.random() - 0.5) * 0.9,
+                        radius: Math.random() * 1.3 + 0.55,
+                        alpha: Math.random() * 0.48 + 0.24
+                    });
+                }
+            } else {
+                const scaleX = width / oldWidth;
+                const scaleY = height / oldHeight;
+                particles.forEach(particle => {
+                    particle.x = centerX + (particle.x - previousCenterX) * scaleX;
+                    particle.y = centerY + (particle.y - previousCenterY) * scaleY;
                 });
             }
+            previousCenterX = centerX;
+            previousCenterY = centerY;
+            return true;
         };
 
         const updateAccent = () => {
@@ -7490,6 +7336,8 @@
         };
 
         const draw = () => {
+            frameId = 0;
+            if (!isVisible() || document.hidden) return;
             context.clearRect(0, 0, width, height);
             for (let index = 0; index < particles.length; index += 1) {
                 const particle = particles[index];
@@ -7524,25 +7372,52 @@
             }
 
             context.globalAlpha = 1;
-            if (!reducedMotion && !document.hidden) frameId = window.requestAnimationFrame(draw);
+            if (!reducedMotion) frameId = window.requestAnimationFrame(draw);
         };
 
         const observeTheme = new MutationObserver(updateAccent);
         observeTheme.observe(document.body, { attributes: true, attributeFilter: ["data-theme"] });
-        window.addEventListener("resize", resize, { passive: true });
-        document.addEventListener("visibilitychange", () => {
-            if (document.hidden && frameId) {
-                window.cancelAnimationFrame(frameId);
-                frameId = 0;
-            } else if (!document.hidden && !reducedMotion && !frameId) {
+        const stopAnimation = () => {
+            if (frameId) window.cancelAnimationFrame(frameId);
+            frameId = 0;
+        };
+        const startAnimation = () => {
+            if (isVisible() && !document.hidden && !frameId) {
                 frameId = window.requestAnimationFrame(draw);
             }
+        };
+        const activate = () => {
+            window.requestAnimationFrame(() => {
+                if (!isVisible() || !resize()) {
+                    stopAnimation();
+                    return;
+                }
+                updateAccent();
+                startAnimation();
+            });
+        };
+        const observePoster = new MutationObserver(() => {
+            if (isVisible()) activate();
+            else stopAnimation();
+        });
+        observePoster.observe(document.body, {
+            attributes: true,
+            attributeFilter: ["class", "data-theme"],
+        });
+        if (poster) observePoster.observe(poster, { attributes: true, attributeFilter: ["style"] });
+        const sectionObserver = new ResizeObserver(() => {
+            if (isVisible() && resize()) startAnimation();
+        });
+        sectionObserver.observe(section);
+        window.addEventListener("resize", activate, { passive: true });
+        document.addEventListener("visibilitychange", () => {
+            if (document.hidden) stopAnimation();
+            else if (isVisible()) activate();
         });
 
         updateAccent();
-        resize();
-        document.fonts?.ready.then(resize);
-        draw();
+        activate();
+        document.fonts?.ready.then(activate);
     })();
 </script>
 </body>

@@ -25,7 +25,6 @@ import database
 from models import User, UserSession, PasswordResetToken, UserNotification
 
 USERS_JSON_LEGACY = "users.json"
-SESSIONS_JSON_LEGACY = "sessions.json"
 
 # ==============================================================================
 # 1. HỆ THỐNG MÃ HÓA 2 CHIỀU ĐỐI XỨNG (FERNET / AES) CHO KHÓA API CÁ NHÂN (BYOK)
@@ -121,7 +120,7 @@ def is_masked_key(key: str) -> bool:
 
 def mask_sensitive_settings(settings: dict) -> dict:
     masked = dict(settings)
-    for key in ("api_key",):
+    for key in ("api_key", "exa_api_key"):
         masked[key] = mask_api_key(masked.get(key, ""))
     return masked
 
@@ -163,7 +162,6 @@ def clean_user_data(user: User, is_admin_session: bool = False) -> dict:
         return {}
 
     dec_api = decrypt_secret(user.openrouter_api_key or "")
-
     return {
         "id": user.id,
         "username": user.username,
@@ -239,6 +237,7 @@ def register_user(
         password_hash=hash_password(clean_pass),
         fullname=clean_fname if clean_fname else clean_uname,
         openrouter_api_key="",
+        exa_api_key="",
         settings_json="{}",
         created_at=datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         is_admin=False,
@@ -694,8 +693,13 @@ def get_user_effective_settings(db: Session, user_id: Optional[str], mask: bool 
         return mask_sensitive_settings(system_settings) if mask else system_settings
 
     user_settings = user.get_settings()
-    if user_settings.get("model") == "gemma-4-26b-a4b-it":
-        user_settings["model"] = config.DEFAULT_MODEL
+    saved_model = str(user_settings.get("model") or "").strip()
+    if saved_model in {
+        "gemma-4-26b-a4b-it",
+        "openai/gpt-5.2",
+        "",
+    }:
+        user_settings["model"] = config.OPENROUTER_MODEL
     plain_api_key = decrypt_secret(user.openrouter_api_key or "")
 
     decrypted_settings = dict(user_settings)
@@ -703,6 +707,8 @@ def get_user_effective_settings(db: Session, user_id: Optional[str], mask: bool 
         decrypted_settings["api_key"] = mask_api_key(plain_api_key)
     else:
         decrypted_settings["api_key"] = plain_api_key
+    plain_exa_api_key = decrypt_secret(user.exa_api_key or "") or config.EXA_API_KEY
+    decrypted_settings["exa_api_key"] = plain_exa_api_key
 
     effective_settings = config.get_effective_config(decrypted_settings)
     return mask_sensitive_settings(effective_settings) if mask else effective_settings
@@ -712,7 +718,7 @@ def migrate_user_api_keys_to_fernet(db: Session) -> None:
         users = db.execute(select(User)).scalars().all()
         changed = False
         for user in users:
-            for attribute in ("openrouter_api_key",):
+            for attribute in ("openrouter_api_key", "exa_api_key"):
                 stored_value = getattr(user, attribute) or ""
                 if not stored_value or stored_value.startswith("enc_fnt_"):
                     continue
@@ -738,8 +744,7 @@ def validate_user_api_keys(db: Session, user_id: Optional[str]) -> Tuple[bool, s
     settings = get_user_effective_settings(db, user_id, mask=False)
     api_key = (settings.get("api_key") or "").strip()
     if not api_key:
-        return False, config.API_KEYS_REQUIRED_MSG, {}
-
+        return False, "Vui lòng cấu hình OpenRouter API Key trong Cài đặt.", {}
     return True, "", settings
 
 def save_user_custom_settings(db: Session, user_id: str, new_settings: dict) -> Tuple[bool, str]:
@@ -751,27 +756,63 @@ def save_user_custom_settings(db: Session, user_id: str, new_settings: dict) -> 
         return False, "Không tìm thấy thông tin tài khoản."
 
     raw_api_key = (new_settings.get("api_key") or "").strip()
+    raw_exa_api_key = (new_settings.get("exa_api_key") or "").strip()
     if is_masked_key(raw_api_key) or not raw_api_key:
         final_enc_api_key = user.openrouter_api_key
     else:
         final_enc_api_key = encrypt_secret(raw_api_key)
+    if is_masked_key(raw_exa_api_key) or not raw_exa_api_key:
+        final_enc_exa_api_key = user.exa_api_key
+    else:
+        final_enc_exa_api_key = encrypt_secret(raw_exa_api_key)
 
     user.openrouter_api_key = final_enc_api_key
+    user.exa_api_key = final_enc_exa_api_key
 
     settings_to_store = {
-        "model": new_settings.get("model", config.DEFAULT_MODEL),
+        "model": new_settings.get("model", config.OPENROUTER_MODEL),
         "system_prompt": new_settings.get("system_prompt", config.get_dynamic_system_prompt()),
         "max_prompt_words": int(new_settings.get("max_prompt_words", config.DEFAULT_MAX_PROMPT_WORDS)),
         "max_files": int(new_settings.get("max_files", config.DEFAULT_MAX_FILES)),
         "max_url_words": int(new_settings.get("max_url_words", config.DEFAULT_MAX_URL_WORDS)),
         "max_audio_words": int(new_settings.get("max_audio_words", config.DEFAULT_MAX_AUDIO_WORDS)),
-        "audio_transcription_language": new_settings.get("audio_transcription_language", config.AUDIO_TRANSCRIPTION_LANGUAGE)
+        "audio_transcription_language": new_settings.get("audio_transcription_language", config.AUDIO_TRANSCRIPTION_LANGUAGE),
+        "exa_agent_effort": new_settings.get(
+            "exa_agent_effort", config.DEFAULT_EXA_AGENT_EFFORT
+        ),
+        "exa_agent_timeout_seconds": max(
+            15,
+            min(
+                900,
+                int(new_settings.get(
+                    "exa_agent_timeout_seconds",
+                    config.EXA_AGENT_TIMEOUT_SECONDS,
+                )),
+            ),
+        ),
+        "exa_agent_max_cost_dollars": max(
+            1.0,
+            min(
+                100.0,
+                float(new_settings.get(
+                    "exa_agent_max_cost_dollars",
+                    config.EXA_AGENT_MAX_COST_DOLLARS,
+                )),
+            ),
+        ),
+        "exa_max_results": max(
+            1, min(20, int(new_settings.get("exa_max_results", config.DEFAULT_EXA_MAX_RESULTS)))
+        ),
+        "exa_include_domains": str(new_settings.get("exa_include_domains") or "").strip(),
+        "exa_exclude_domains": str(
+            new_settings.get("exa_exclude_domains", config.DEFAULT_EXA_EXCLUDE_DOMAINS) or ""
+        ).strip(),
     }
     user.set_settings(settings_to_store)
 
     try:
         db.commit()
-        return True, "Đã lưu cấu hình và mã hóa 2 chiều API Key an toàn vào cơ sở dữ liệu!"
+        return True, "Đã lưu cấu hình và mã hóa OpenRouter, Exa API Key an toàn vào cơ sở dữ liệu!"
     except Exception as e:
         db.rollback()
         return False, f"Không thể ghi dữ liệu cấu hình: {str(e)}"
@@ -785,6 +826,7 @@ def reset_user_custom_settings(db: Session, user_id: str) -> Tuple[bool, str]:
         return False, "Không tìm thấy người dùng."
 
     user.openrouter_api_key = ""
+    user.exa_api_key = ""
     user.settings_json = "{}"
 
     try:
@@ -894,10 +936,8 @@ def auto_migrate_json_auth(db: Session) -> None:
             for u in users_data:
                 st = dict(u.get("user_settings") or {})
                 st.pop("api_key", None)
-                st.pop("tavily_api_key", None)
-                st.pop("tavily_max_results", None)
-                st.pop("tavily_search_depth", None)
-                st.pop("tavily_include_raw_content", None)
+                exa_api_key = u.get("exa_api_key") or st.get("exa_api_key") or ""
+                st.pop("exa_api_key", None)
 
                 db_user = User(
                     id=u.get("id"),
@@ -906,6 +946,7 @@ def auto_migrate_json_auth(db: Session) -> None:
                     password_hash=u.get("password_hash"),
                     fullname=u.get("fullname", ""),
                     openrouter_api_key="",
+                    exa_api_key=exa_api_key,
                     settings_json=json.dumps(st, ensure_ascii=False) if st else "{}",
                     created_at=u.get("created_at", datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
                     is_admin=False,

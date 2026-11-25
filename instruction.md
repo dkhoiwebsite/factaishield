@@ -1,49 +1,88 @@
-# 📘 HƯỚNG DẪN SỬ DỤNG VÀ QUY TRÌNH KIỂM DUYỆT - FACTAI SHIELD
+# HƯỚNG DẪN SỬ DỤNG FACTAI SHIELD
 
----
+FactAI Shield hỗ trợ thẩm định tuyên bố và đối chiếu dữ liệu đa phương thức. Báo cáo do AI tạo chỉ để tham khảo; hãy mở nguồn, kiểm tra ngày xuất bản và bối cảnh trước khi chia sẻ hoặc ra quyết định.
 
-## 🧭 1. Dữ Liệu Đầu Vào Được Hỗ Trợ
-FactAI Shield tiếp nhận dữ liệu kiểm chứng dưới nhiều định dạng linh hoạt:
-* **Văn bản & Liên kết:** Nhập câu tuyên bố, tin đồn hoặc dán trực tiếp đường dẫn bài báo nghi vấn vào khung nhập liệu.
-* **Hình ảnh (Image / OCR):** Tải lên tệp ảnh, chụp từ Camera hoặc dán trực tiếp từ bộ nhớ tạm (`Ctrl+V`). Hệ thống tự động bóc tách chữ và rà soát lỗi chỉnh sửa.
-* **Video & Âm thanh:** Tải tệp video (`.mp4`, `.mov`) hoặc ghi âm (`.mp3`, `.wav`) để phân tích tính nhất quán theo từng khung hình.
-* **Tài liệu văn phòng:** Đính kèm các tệp PDF, Word (`.docx`), Excel (`.xlsx`) để trích xuất văn bản và đối soát bảng biểu.
+## 1. Dữ liệu có thể gửi
 
----
+- **Văn bản và URL:** Nhập mệnh đề cần kiểm chứng hoặc dán đường dẫn bài viết.
+- **Hình ảnh:** Tải tệp, chụp bằng camera hoặc dán ảnh từ clipboard khi giao diện hỗ trợ.
+- **Video và âm thanh:** Đính kèm định dạng được giao diện/backend hỗ trợ. Tách âm thanh, nhận dạng lời nói hoặc dấu hiệu âm học có thể phụ thuộc FFmpeg, Faster-Whisper và các thư viện đã cài.
+- **Tài liệu:** Có thể gửi một số định dạng tài liệu văn phòng/PDF được backend hỗ trợ; tệp scan không có lớp văn bản có thể không trích xuất được đầy đủ.
 
-## ⚡ 2. Quy Trình Kiểm Duyệt 3 Bước
-1. **Bước 1 - Tiếp nhận dữ liệu:** Người dùng nhập nội dung hoặc đính kèm tệp tin vào thanh công cụ, nhấn nút **Kiểm Duyệt** (hoặc phím `Enter`).
-2. **Bước 2 - Phân tích & Đối soát thực tế:**
-   * Soi lỗi kỹ thuật đa phương tiện và phát hiện mâu thuẫn logic nội tại.
-   * Dùng nội dung đầu vào để tìm kiếm bằng DuckDuckGo, cào các trang kết quả và đối chiếu dữ liệu từ web.
-3. **Bước 3 - Xuất báo cáo & Xác minh nguồn gốc:** Hệ thống hoàn trả báo cáo Markdown gọn với một kết luận tổng quan, thang điểm độ tin cậy, thẻ nhãn phân loại, danh mục liên kết gốc và mã băm SHA-256 bảo đảm tính toàn vẹn.
+## 2. Cấu hình OpenRouter và Exa
 
----
+Đăng nhập rồi mở **Cấu hình hệ thống**. Khóa được mã hóa trước khi lưu vào tài khoản. Không gửi khóa API qua bài đăng, bình luận, ảnh chụp màn hình hoặc mã nguồn.
 
-## 🏷️ 3. Hệ Thống 4 Thẻ Nhãn Phân Loại Chuẩn
+### OpenRouter — mô hình ngôn ngữ
 
-| Thẻ nhãn | Màu sắc | Ý nghĩa phân loại | Khuyến nghị hành động |
-| :--- | :---: | :--- | :--- |
-| **[ĐÚNG]** | 🟢 Xanh lục | Số liệu trùng khớp hoàn toàn với văn bản pháp lý, cổng thông tin chính phủ hoặc báo chí chính thống. | Thông tin có độ tin cậy rất cao. Có thể an tâm sử dụng. |
-| **[SAI]** | 🔴 Đỏ | Tin giả hoàn toàn, nội dung bịa đặt, cắt ghép mạo danh hoặc có dấu hiệu trục lợi lừa đảo. | Cảnh báo nội dung sai lệch; tuyệt đối không chia sẻ. |
-| **[CÓ CĂN CỨ]** | 🔵 Xanh lam | Thông tin phản ánh đúng một phần bản chất sự việc hoặc có bằng chứng xác thực một phần quan trọng. | Đọc kỹ phân tích chi tiết để nắm rõ bối cảnh cụ thể. |
-| **[CHƯA THỂ XÁC ĐỊNH]** | 🟡 Vàng cam | Thiếu dữ liệu đối chứng, tin đồn mới phát sinh hoặc các nguồn tin chính thống đang mâu thuẫn lẫn nhau. | Thận trọng; theo dõi các thông cáo chính thức tiếp theo. |
+1. Tạo khóa tại [OpenRouter Settings → Keys](https://openrouter.ai/settings/keys).
+2. Trong tab **Mô Hình & Key**, nhập OpenRouter API Key và chọn model nếu cần.
+3. Bấm **Lưu Cấu Hình**. Lỗi credit/quota hoặc model không khả dụng cần được kiểm tra tại tài khoản OpenRouter.
 
----
+### Exa Agent — xác minh nguồn
 
-## 📊 4. Thang Điểm Độ Tin Cậy (0/10 - 10/10)
-* **[0/10 - 2/10] Rất Thấp:** Bị cơ quan chức năng bác bỏ, cắt ghép mạo danh rõ rệt. Gán nhãn 🔴 **[SAI]**.
-* **[3/10 - 5/10] Thấp đến Trung Bình:** Sai lệch số liệu, suy đoán giật gân, nguồn tin không đủ độc lập. Gán nhãn 🟡 **[CHƯA THỂ XÁC ĐỊNH]**.
-* **[6/10 - 8/10] Khá Cao:** Trùng khớp với phần lớn dữ liệu thực tế, logic hợp lý, có bằng chứng từ báo chí uy tín. Gán nhãn 🔵 **[CÓ CĂN CỨ]**.
-* **[9/10 - 10/10] Rất Cao:** Xác thực hoàn toàn từ văn bản quy phạm pháp luật hoặc thông cáo báo chí chính thức. Gán nhãn 🟢 **[ĐÚNG]**.
+1. Tạo khóa tại [Exa Dashboard → API Keys](https://dashboard.exa.ai/api-keys).
+2. Trong tab **Exa Agent**, nhập Exa API Key.
+3. Cấu hình các trường khi cần:
 
----
+| Trường | Mô tả |
+|---|---|
+| **Exa Agent Effort** | `minimal`, `low`, `medium` (mặc định), `high`, `xhigh` hoặc `auto`. Effort cao hơn có thể tăng chiều sâu, thời gian và chi phí. |
+| **Exa Agent Timeout** | 15–900 giây; mặc định 120. Run được theo dõi định kỳ và có thể dừng khi người dùng hủy tác vụ. |
+| **Max Cost Dollars** | Trần 1–100 USD áp dụng khi Effort là `auto`; mặc định 1 USD. |
+| **Số nguồn trích dẫn tối đa** | Từ 1 đến 20; mặc định 5. Chỉ citations grounding đã chuẩn hóa trong giới hạn này được đánh số, gửi cho OpenRouter và hiển thị trong báo cáo. |
+| **Include Domains** | Tên miền ưu tiên, phân tách bằng dấu phẩy. |
+| **Exclude Domains** | Mặc định chặn Facebook, TikTok, YouTube, X/Twitter, Reddit, Instagram, Zalo, Telegram, LinkedIn và các nền tảng mạng xã hội phổ biến khác để tăng độ tin cậy nguồn đối chứng. Có thể sửa danh sách hoặc xóa trắng để bỏ loại trừ. |
 
-## 🔑 5. Lấy và cấu hình OpenRouter API Key
+4. Bấm **Lưu Cấu Hình** để lưu. Mỗi run nhận timestamp máy chủ ngay khi tiếp nhận prompt. Exa Agent được yêu cầu xác minh hiệu lực tại đúng timestamp đó, nêu trạng thái trước và ngày hiệu lực nếu sự thật thay đổi; OpenRouter nhận bản tổng hợp có cấu trúc ngắn cùng danh sách grounding giới hạn thay vì các đoạn text/highlights dài.
 
-1. Tạo hoặc sao chép API key trong tài khoản OpenRouter.
-2. Trong FactAI Shield, mở **Cấu hình hệ thống** → nhập key vào ô **OpenRouter API Key** → lưu cấu hình. Khi triển khai máy chủ, có thể đặt biến môi trường `OPENROUTER_API_KEY`.
+### Giới Hạn & Quota
 
-DuckDuckGo Search không yêu cầu API key và trả tối đa 5 kết quả; nội dung trang được cào trực tiếp trước khi gửi cho mô hình OpenRouter. Có thể đặt `AI_STREAM_IDLE_TIMEOUT_SECONDS` (mặc định 60 giây) để giới hạn thời gian chờ giữa các chunk.
+Tab này chứa giới hạn xử lý prompt, tệp, URL và cấu hình liên quan âm thanh. Chỉ điều chỉnh khi hiểu ảnh hưởng đến dung lượng và thời gian xử lý.
 
-Khóa OpenRouter được mã hóa và cấu hình riêng trong tài khoản FactAI Shield của bạn. Không gửi key cho người khác, không dán key vào bài đăng/bình luận và không đưa key vào mã nguồn, ảnh chụp màn hình hoặc kho Git công khai. Hãy thu hồi và tạo key mới nếu nghi ngờ key đã bị lộ. Việc sử dụng API có thể chịu giới hạn hoặc điều khoản của nhà cung cấp.
+## 3. Bắt đầu kiểm duyệt trong Workspace
+
+1. Mở **Kiểm duyệt dữ liệu** hoặc nút mở Workspace.
+2. Nhập một tuyên bố cụ thể, câu hỏi về báo cáo hoặc URL; đính kèm tệp nếu cần.
+3. Nhấn **Kiểm Duyệt**. Không gửi nhiều lần khi tác vụ đang chạy; dùng **Dừng tạo** nếu cần hủy.
+4. Đọc nhãn, phần giải thích và nguồn grounding. Kết quả tổng hợp của Exa Agent không thay thế việc mở nguồn gốc; URL người dùng gửi chỉ là đối tượng thẩm định, không phải xác nhận độc lập.
+5. Với câu hỏi tiếp nối, dùng chức năng hỏi đáp sâu trong báo cáo; hệ thống chạy Exa Agent mới ở effort `low` và có thể kế thừa run trước nếu có mã run.
+
+Nếu gửi URL, hệ thống yêu cầu Exa Agent đọc và thẩm định URL đó rồi đối chiếu với nguồn độc lập khác khi có thể. Việc người dùng đưa một URL không tự biến URL đó thành nguồn xác nhận độc lập.
+
+### Cách hiểu ngày nguồn
+
+Đối với vấn đề thời sự, đánh giá sự thật tại thời điểm server nhận prompt; phân biệt ngày xảy ra sự kiện, ngày đăng/cập nhật và ngày bắt đầu hiệu lực. Với thay đổi địa giới, chức vụ, luật, giá hoặc số liệu, nêu hiện trạng cùng trạng thái cũ và ngày hiệu lực nếu được xác minh. Thiếu bằng chứng hoặc grounding mâu thuẫn phải được nêu rõ, không suy đoán.
+
+## 4. Nhãn và điểm tin cậy
+
+| Nhãn | Ý nghĩa |
+|---|---|
+| 🟢 **[ĐÚNG]** | Bằng chứng phù hợp xác nhận nội dung chính. |
+| 🔴 **[SAI]** | Bằng chứng phù hợp bác bỏ nội dung chính. |
+| 🔵 **[ĐÚNG MỘT PHẦN]** | Có phần đúng nhưng phần khác sai, thiếu hoặc gây hiểu lầm. |
+| 🟡 **[CHƯA THỂ XÁC ĐỊNH]** | Bằng chứng thiếu, mâu thuẫn hoặc không đủ để kết luận. |
+
+Điểm được trình bày trên thang 0–10. Policy hệ thống hướng dẫn các khoảng: **SAI 0–2; ĐÚNG MỘT PHẦN 3–6; CHƯA THỂ XÁC ĐỊNH tối đa 6; ĐÚNG từ 7 trở lên.** Đây là hướng dẫn để mô hình nhất quán, không phải phép đo xác suất đã được hiệu chuẩn.
+
+## 5. Tài khoản và các khu vực khác
+
+- **Đăng nhập / Đăng ký:** Tạo tài khoản để lưu khóa cấu hình, lịch sử và các chức năng cá nhân.
+- **Lịch sử kiểm duyệt:** Tìm kiếm, lọc theo nhãn, mở chi tiết, xóa từng báo cáo hoặc chia sẻ báo cáo lên Diễn đàn.
+- **Diễn đàn cộng đồng:** Tìm bài đăng, lọc theo bốn nhãn, xem báo cáo, biểu quyết Đồng ý/Không đồng ý, bình luận hoặc tạo bài mới. Chỉ đăng nội dung bạn có quyền chia sẻ.
+- **Hộp thư:** Tìm thông báo theo từ khóa, lọc theo khoảng ngày và mở nội dung liên quan.
+- **Admin Dashboard:** Chỉ hiển thị với tài khoản có quyền phù hợp; thao tác quản trị có thể ảnh hưởng người dùng hoặc nội dung.
+- **Trang chủ:** Có thể nhập prompt kiểm duyệt nhanh, chọn prompt mẫu, xem năng lực và sơ đồ kiến trúc.
+- **Sáng/Tối:** Nút giao diện trên Header đổi chủ đề màu.
+
+## 6. Guided Tour
+
+Mở **Hướng dẫn sử dụng** → **Bắt đầu hướng dẫn**. Tour đi theo thứ tự: (1) Tổng quan và Topbar, (2) Trang chủ — thử nhanh, (3) Sidebar, (4) Workspace, (5) Diễn đàn, (6) Lịch sử, Cài đặt và khu vực tài khoản. Trên điện thoại, tour tự mở Sidebar; khi mở từng modal, tour đi từ tổng quan đến các điều khiển bên trong. Nền giao diện được khóa để tránh bấm gửi, xóa hoặc sửa dữ liệu; dùng **Trước**, **Tiếp**, **Thoát** hoặc phím `Esc` để điều khiển. Khi thoát/hoàn tất, trạng thái giao diện ban đầu được khôi phục.
+
+## 7. An toàn và giới hạn
+
+- Không chia sẻ API key hoặc mật khẩu; thu hồi và tạo khóa mới nếu nghi bị lộ.
+- Không xem điểm âm học, dấu hiệu thị giác, nhãn AI hoặc mã SHA-256 là kết luận độc lập.
+- Hash chỉ cho biết dữ liệu báo cáo có khớp với dấu vết đã lưu hay không; không chứng minh nội dung báo cáo đúng.
+- Nguồn có thể thay đổi, bị gỡ hoặc thiếu ngữ cảnh. Hãy mở đường dẫn gốc và kiểm tra độc lập.
+- Tệp đa phương thức có thể chứa dữ liệu cá nhân; chỉ tải lên nội dung bạn có quyền xử lý.

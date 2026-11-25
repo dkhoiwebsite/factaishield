@@ -92,19 +92,16 @@ def init_db() -> None:
         if "users" in existing_tables:
             user_columns = [col["name"] for col in inspector.get_columns("users")]
             with engine.connect() as conn:
-                if "google_api_key" in user_columns and "openrouter_api_key" not in user_columns:
-                    conn.exec_driver_sql(
-                        "ALTER TABLE users RENAME COLUMN google_api_key TO openrouter_api_key;"
-                    )
-                    conn.exec_driver_sql("UPDATE users SET openrouter_api_key = '';")
-                    user_columns.remove("google_api_key")
-                    user_columns.append("openrouter_api_key")
                 if "openrouter_api_key" not in user_columns:
                     conn.exec_driver_sql(
                         "ALTER TABLE users ADD COLUMN openrouter_api_key TEXT DEFAULT '' NOT NULL;"
                     )
-                if "tavily_api_key" in user_columns:
-                    conn.exec_driver_sql("ALTER TABLE users DROP COLUMN tavily_api_key;")
+                    user_columns.append("openrouter_api_key")
+                if "exa_api_key" not in user_columns:
+                    conn.exec_driver_sql(
+                        "ALTER TABLE users ADD COLUMN exa_api_key TEXT DEFAULT '' NOT NULL;"
+                    )
+                    print("[MIGRATION] Đã tự động thêm cột 'exa_api_key' vào bảng users.")
                 if "is_admin" not in user_columns:
                     conn.exec_driver_sql("ALTER TABLE users ADD COLUMN is_admin BOOLEAN DEFAULT 0 NOT NULL;")
                     print("[MIGRATION] Đã tự động thêm cột 'is_admin' vào bảng users.")

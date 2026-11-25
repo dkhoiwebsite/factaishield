@@ -20,6 +20,25 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from database import Base
 
 
+def normalize_verdict_label(value: str) -> str:
+    verdict = str(value or "").strip().upper()
+    if "BÀI ĐĂNG CỘNG ĐỒNG" in verdict:
+        return "BÀI ĐĂNG CỘNG ĐỒNG"
+    if "ĐÚNG MỘT PHẦN" in verdict or "CÓ CĂN CỨ" in verdict:
+        return "ĐÚNG MỘT PHẦN"
+    if "CẮT GHÉP" in verdict or "SAI" in verdict:
+        return "SAI"
+    if (
+        "CHƯA" in verdict
+        or "MÂU THUẪN" in verdict
+        or "KHÔNG CHÍNH XÁC" in verdict
+    ):
+        return "CHƯA THỂ XÁC ĐỊNH"
+    if "ĐÚNG" in verdict:
+        return "ĐÚNG"
+    return "CHƯA THỂ XÁC ĐỊNH"
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -30,6 +49,7 @@ class User(Base):
     fullname: Mapped[str] = mapped_column(String(128), default="", nullable=False)
 
     openrouter_api_key: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    exa_api_key: Mapped[str] = mapped_column(Text, default="", nullable=False)
     settings_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     created_at: Mapped[str] = mapped_column(String(32), nullable=False)
 
@@ -213,7 +233,7 @@ class AuditHistory(Base):
             "full_report": self.ai_analysis,
             "verification_hash": self.verification_hash,
             "verdict_meta": {
-                "verdict": self.verdict_label,
+                "verdict": normalize_verdict_label(self.verdict_label),
                 "badge": self._get_badge_icon(),
                 "score": int(self.confidence_score) if self.confidence_score is not None and self.confidence_score.is_integer() else self.confidence_score,
                 "display_score": f"{self.confidence_score}/10" if self.confidence_score is not None else "Chưa chấm điểm"
@@ -221,20 +241,13 @@ class AuditHistory(Base):
         }
 
     def _get_badge_icon(self) -> str:
-        v = (self.verdict_label or "").upper()
-        if "ĐÚNG" in v and "CÓ CĂN CỨ" not in v and "CHƯA" not in v:
-            return "🟢"
-        if "SAI" in v:
-            return "🔴"
-        if "CÓ CĂN CỨ" in v:
-            return "🔵"
-        if "CHƯA THỂ XÁC ĐỊNH" in v or "CHƯA XÁC ĐỊNH" in v:
-            return "🟡"
-        if "MÂU THUẪN" in v or "KHÔNG CHÍNH XÁC" in v:
-            return "🟡"
-        if "CẮT GHÉP" in v:
-            return "🔴"
-        return "⚪"
+        return {
+            "ĐÚNG": "🟢",
+            "SAI": "🔴",
+            "ĐÚNG MỘT PHẦN": "🔵",
+            "CHƯA THỂ XÁC ĐỊNH": "🟡",
+            "BÀI ĐĂNG CỘNG ĐỒNG": "💬",
+        }[normalize_verdict_label(self.verdict_label)]
 
 
 class ForumPost(Base):
@@ -343,7 +356,7 @@ class ForumPost(Base):
             "full_report": self.ai_analysis or self.content,
             "verification_hash": self.verification_hash,
             "verdict_meta": {
-                "verdict": self.verdict_label,
+                "verdict": normalize_verdict_label(self.verdict_label),
                 "badge": self._get_badge_icon(),
                 "score": int(self.confidence_score) if self.confidence_score is not None and self.confidence_score.is_integer() else self.confidence_score,
                 "display_score": f"{self.confidence_score}/10" if self.confidence_score is not None else ("Thảo luận" if not self.origin_report_id else "Chưa chấm điểm")
@@ -355,22 +368,13 @@ class ForumPost(Base):
         }
 
     def _get_badge_icon(self) -> str:
-        v = (self.verdict_label or "").upper()
-        if "ĐÚNG" in v and "CÓ CĂN CỨ" not in v and "CHƯA" not in v:
-            return "🟢"
-        if "SAI" in v:
-            return "🔴"
-        if "CÓ CĂN CỨ" in v:
-            return "🔵"
-        if "CHƯA THỂ XÁC ĐỊNH" in v or "CHƯA XÁC ĐỊNH" in v:
-            return "🟡"
-        if "BÀI ĐĂNG CỘNG ĐỒNG" in v:
-            return "💬"
-        if "MÂU THUẪN" in v or "KHÔNG CHÍNH XÁC" in v:
-            return "🟡"
-        if "CẮT GHÉP" in v:
-            return "🔴"
-        return "⚪"
+        return {
+            "ĐÚNG": "🟢",
+            "SAI": "🔴",
+            "ĐÚNG MỘT PHẦN": "🔵",
+            "CHƯA THỂ XÁC ĐỊNH": "🟡",
+            "BÀI ĐĂNG CỘNG ĐỒNG": "💬",
+        }[normalize_verdict_label(self.verdict_label)]
 
 
 class ForumComment(Base):

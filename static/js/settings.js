@@ -1,7 +1,16 @@
 (() => {
+    const defaultModel = "google/gemma-4-26b-a4b-it";
+    const defaultExaExcludeDomains = "facebook.com, fb.com, tiktok.com, youtube.com, youtu.be, threads.net, twitter.com, x.com, reddit.com, instagram.com, zalo.me, telegram.org, t.me, weibo.com, douyin.com, pinterest.com, linkedin.com";
     const configFieldIds = {
         model: "cfgModel",
-        api_key: "cfgApiKey",
+        api_key: "cfgOpenRouterApiKey",
+        exa_api_key: "cfgExaApiKey",
+        exa_agent_effort: "cfgExaAgentEffort",
+        exa_agent_timeout_seconds: "cfgExaAgentTimeoutSeconds",
+        exa_agent_max_cost_dollars: "cfgExaAgentMaxCostDollars",
+        exa_max_results: "cfgExaMaxResults",
+        exa_include_domains: "cfgExaIncludeDomains",
+        exa_exclude_domains: "cfgExaExcludeDomains",
         system_prompt: "cfgPrompt",
         max_prompt_words: "cfgMaxPromptWords",
         max_files: "cfgMaxFiles",
@@ -35,14 +44,31 @@
         alert(`Không thể xử lý cấu hình: ${error.message}`);
     }
 
+    function syncModelLabels(model) {
+        const modelName = String(model || defaultModel);
+        const activeModel = document.getElementById("activeModelBadge");
+        const heroModel = document.querySelector("[data-hero-model]");
+        if (activeModel) activeModel.textContent = modelName;
+        if (heroModel) heroModel.textContent = modelName;
+    }
+
     window.loadConfig = async function loadConfig() {
         const settings = await requestConfig("/api/config");
+        settings.model = settings.model || defaultModel;
+        if (settings.exa_exclude_domains === undefined) {
+            settings.exa_exclude_domains = defaultExaExcludeDomains;
+        }
         for (const [key, id] of Object.entries(configFieldIds)) {
             const field = document.getElementById(id);
             if (field && settings[key] !== undefined && settings[key] !== null) {
-                field.value = settings[key];
+                if (field.type === "checkbox") {
+                    field.checked = Boolean(settings[key]);
+                } else {
+                    field.value = settings[key];
+                }
             }
         }
+        syncModelLabels(settings.model);
         return settings;
     };
 
@@ -67,7 +93,11 @@
         try {
             const settings = {};
             for (const [key, id] of Object.entries(configFieldIds)) {
-                settings[key] = getField(id).value;
+                const field = getField(id);
+                settings[key] = field.type === "checkbox" ? field.checked : field.value;
+            }
+            if (!settings.api_key.trim()) {
+                throw new Error("Vui lòng cấu hình OpenRouter API Key trong Cài đặt.");
             }
             for (const key of ["max_prompt_words", "max_files", "max_url_words", "max_audio_words"]) {
                 settings[key] = Number.parseInt(settings[key], 10);
@@ -75,16 +105,33 @@
                     throw new Error("Các giá trị giới hạn phải là số nguyên dương.");
                 }
             }
+            for (const key of ["exa_max_results", "exa_agent_timeout_seconds"]) {
+                settings[key] = Number.parseInt(settings[key], 10);
+            }
+            settings.exa_agent_max_cost_dollars = Number.parseFloat(
+                settings.exa_agent_max_cost_dollars
+            );
+            if (!Number.isFinite(settings.exa_max_results) ||
+                settings.exa_max_results < 1 || settings.exa_max_results > 20) {
+                throw new Error("Số kết quả Exa phải nằm trong khoảng từ 1 đến 20.");
+            }
+            if (!Number.isFinite(settings.exa_agent_timeout_seconds) ||
+                settings.exa_agent_timeout_seconds < 15 ||
+                settings.exa_agent_timeout_seconds > 900) {
+                throw new Error("Thời gian chờ Exa Agent phải nằm trong khoảng từ 15 đến 900 giây.");
+            }
+            if (!Number.isFinite(settings.exa_agent_max_cost_dollars) ||
+                settings.exa_agent_max_cost_dollars < 1 ||
+                settings.exa_agent_max_cost_dollars > 100) {
+                throw new Error("Trần chi phí Exa Agent phải nằm trong khoảng từ 1 đến 100 USD.");
+            }
 
             await requestConfig("/api/config", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(settings)
             });
-            const activeModel = document.getElementById("activeModelBadge");
-            if (activeModel) {
-                activeModel.textContent = settings.model;
-            }
+            syncModelLabels(settings.model);
             window.closeSettings();
             if (typeof window.showToast === "function") {
                 window.showToast("Đã lưu cấu hình.", "success");

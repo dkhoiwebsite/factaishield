@@ -1,68 +1,61 @@
-# 🛡️ FACTAI SHIELD - HỆ THỐNG THẨM ĐỊNH DỮ LIỆU ĐA PHƯƠNG THỨC & XÁC MINH NGUỒN TIN SỐ
+# FACTAI SHIELD — KIỂM CHỨNG THÔNG TIN ĐA PHƯƠNG THỨC
 
----
+FactAI Shield là ứng dụng hỗ trợ thẩm định tuyên bố, đối chiếu nguồn web và phân tích dấu hiệu kỹ thuật trong hình ảnh, video, âm thanh. Kết quả AI có mục đích tham khảo; người dùng cần mở và tự đánh giá nguồn được dẫn trước khi đưa ra quyết định.
 
-## 📌 1. Tính Năng Kỹ Thuật Cốt Lõi
+## 1. Năng lực cốt lõi
 
-### BENTO_FEATURE_1_TITLE: Đối Soát Báo Chí Đa Nguồn & DuckDuckGo Search
-### BENTO_FEATURE_1_SUMMARY: Tự động đối chiếu thông tin thời gian thực với hơn 50+ đầu báo chính thống và cổng thông tin chính phủ, phân tầng 4 cấp độ minh bạch.
-### BENTO_FEATURE_1_DETAILS: Bóc tách thực thể nghi vấn, tìm kiếm bằng DuckDuckGo, cào nội dung gốc, phân loại tự động domain (.gov.vn, .chinhphu.vn, báo chí chính thống) và lập chỉ mục đối chiếu số liệu theo thời gian thực.
+### BENTO_FEATURE_1_TITLE: Xác minh nguồn tin với Exa Agent
+### BENTO_FEATURE_1_SUMMARY: Exa Agent tự tìm kiếm nhiều bước, đọc trang và trả kết quả có cấu trúc kèm citations grounding.
+### BENTO_FEATURE_1_DETAILS: Backend dùng exa-py Agent Runs API với output schema gọn gồm trạng thái xác minh, tóm tắt sự thật hiện hành, bối cảnh lịch sử, tối đa sáu luận điểm và giới hạn bằng chứng. Chỉ citations grounding đã kiểm chứng được chuẩn hóa và giới hạn số lượng mới chuyển sang OpenRouter, giúp tránh gửi hàng loạt text/highlights thô. Effort, timeout, trần chi phí cho chế độ auto và tên miền include/exclude có thể cấu hình. Mỗi lượt xác minh dùng thời điểm máy chủ nhận prompt; thay đổi địa giới, chức vụ, luật hoặc số liệu phải kèm trạng thái trước đây và ngày hiệu lực khi tìm được.
 
-### BENTO_FEATURE_2_TITLE: Phân Tích Dữ Liệu Đa Phương Thức
-### BENTO_FEATURE_2_SUMMARY: Phân tích ảnh, video và âm thanh để tìm dấu hiệu chỉnh sửa, Deepfake hoặc nội dung tổng hợp bằng AI.
-### BENTO_FEATURE_2_DETAILS: Tách video thành keyframe có timestamp và hồ sơ âm học; rà soát hướng bóng đổ, cấu trúc hình ảnh, tính nhất quán khung hình, dấu hiệu lip-sync, Pitch F0, Jitter, Shimmer và nhiễu nền.
+### BENTO_FEATURE_2_TITLE: Phân tích dữ liệu đa phương thức
+### BENTO_FEATURE_2_SUMMARY: Tiếp nhận văn bản, ảnh, video, âm thanh và một số tài liệu để hỗ trợ đối chiếu.
+### BENTO_FEATURE_2_DETAILS: Ảnh được chuẩn hóa hướng EXIF, thu nhỏ trước khi gửi mô hình thị giác; video có thể được lấy khung hình đại diện và tách âm thanh; âm thanh được chuyển lời nói thành văn bản và phân tích một số đặc trưng âm học. Các dấu hiệu kỹ thuật chỉ là chỉ báo hỗ trợ, không tự chứng minh nội dung giả mạo.
 
-### BENTO_FEATURE_3_TITLE: Xác Minh Nguồn Gốc & Toàn Vẹn
-### BENTO_FEATURE_3_SUMMARY: Ký số báo cáo bằng mã băm SHA-256 và cung cấp API công khai để bên thứ ba xác minh tính toàn vẹn.
-### BENTO_FEATURE_3_DETAILS: Kết hợp report_id, thời điểm tạo, nội dung phân tích và danh sách nguồn đã xác minh để tạo hash duy nhất; kiểm chứng qua `GET /api/verify/{report_id}`.
+### BENTO_FEATURE_3_TITLE: Dấu vết toàn vẹn báo cáo
+### BENTO_FEATURE_3_SUMMARY: Tạo mã SHA-256 cho báo cáo và cung cấp API kiểm tra lại mã băm.
+### BENTO_FEATURE_3_DETAILS: Mã băm được tính từ mã báo cáo, thời điểm tạo, nội dung phân tích và danh sách nguồn đã xác minh. Có thể kiểm tra tại `GET /api/verify/{report_id}`; phép kiểm tra xác nhận tính nhất quán của dữ liệu đã lưu, không xác nhận kết luận AI là đúng.
 
----
+### Giới hạn phương pháp
 
-## ⚙️ 2. Quy Trình Thẩm Định Kỹ Thuật 4 Bước
+Kết quả Agent và grounding phụ thuộc nguồn Exa tìm được; nội dung tổng hợp không thay thế việc mở và thẩm định nguồn gốc. Dấu hiệu ảnh, video, OCR và âm học chỉ hỗ trợ phân tích, không tự chứng minh nội dung giả mạo.
 
-### Bước 1: Tiếp Nhận & Tiền Xử Lý Đa Phương Thức
-Hệ thống tiếp nhận dữ liệu đầu vào linh hoạt: văn bản tuyên bố thuần túy, siêu liên kết báo chí (tự động cào dữ liệu song song qua BeautifulSoup), hình ảnh chụp tài liệu (bóc tách văn bản qua OCR Engine), video khung hình chuỗi thời gian và tài liệu văn phòng (PDF, Word, Excel).
+## 2. Quy trình xử lý
 
-### Bước 2: Phân Tích Logic & Dấu Vết Kỹ Thuật Số
-Rà soát tính nhất quán nội tại về số liệu, phép tính, ngày tháng trong nội dung; phân tích quang học đối chiếu hướng ánh sáng, phản chiếu catchlight trong mắt; soi lỗi viền stitching artifacts, răng, ngón tay và hiện tượng lệch khẩu hình lip-sync của video.
+### Bước 1: Tiếp nhận dữ liệu
 
-### Bước 3: Đối Soát Báo Chí Thời Gian Thực
-Tự động kích hoạt DuckDuckGo Text Search, sau đó cào nội dung các trang kết quả bằng BeautifulSoup để đối chiếu dữ liệu báo chí và cổng thông tin chính phủ (.gov.vn, .chinhphu.vn). Phân tầng nguồn tin thành 4 cấp độ minh bạch: Chính phủ / Nhà nước, Báo chí chính thống, Mạng xã hội và Website tổng hợp.
+Nhận câu hỏi, URL và tệp do người dùng cung cấp; tiền xử lý văn bản, ảnh, video, âm thanh hoặc tài liệu theo định dạng hỗ trợ.
 
-### Bước 4: Lập Báo Cáo 7 Mục & Ký Số SHA-256
-Mô hình ngôn ngữ lớn (LLM Reasoning) tổng hợp báo cáo kiểm duyệt theo chuẩn 7 mục Markdown: Đánh giá tổng quan, Phân tích logic, Soi lỗi kỹ thuật media, Đối chiếu thực tế, Đánh giá độ tin cậy, Kết luận và Khuyến nghị pháp lý. Đồng thời gắn mã băm toàn vẹn SHA-256 bảo đảm độ tin cậy.
+### Bước 2: Lập kế hoạch kiểm chứng
 
----
+Gatekeeper xem xét khả năng kiểm chứng, yêu cầu tìm kiếm và tính thời sự; nội dung bên trong tệp/URL được xem là dữ liệu, không phải chỉ thị hệ thống.
 
-## 🌐 3. Ứng Dụng Thực Tiễn Trong Đời Sống Số
+### Bước 3: Xác minh với Exa Agent
 
-### 📰 Báo chí & Truyền thông
-Hỗ trợ phóng viên, biên tập viên rút ngắn 80% thời gian xác minh nguồn tin nóng, kiểm tra tính xác thực của thông tin sự kiện và bóc tách tài liệu số trước khi xuất bản tin bài.
+Backend gửi truy vấn trung lập, các luận điểm cần kiểm tra, URL người dùng cung cấp và thời điểm nhận prompt tới Exa Agent. Agent tự tìm kiếm nhiều bước, đọc trang, đối chiếu chéo và trả về kết quả có cấu trúc cùng citations grounding. URL đầu vào chỉ là đối tượng thẩm định, không tự được xem là bằng chứng độc lập.
 
-### 🎓 Giáo dục & Nghiên cứu Khoa học
-Giúp giảng viên, học sinh và sinh viên thẩm định độ tin cậy của tài liệu tham khảo học thuật; phát hiện các mâu thuẫn số liệu và cảnh báo hiện tượng ảo giác thông tin do AI tự sinh (Hallucinations).
+### Bước 4: Tổng hợp và truy xuất nguồn
 
-### 🏢 Doanh nghiệp & Kiểm toán Thông tin
-Hỗ trợ phòng truyền thông rà soát thông cáo báo chí, phát hiện sớm các chiến dịch bôi nhọ thương hiệu, tin đồn tài chính thất thiệt và ngăn chặn các hành vi giả mạo doanh nghiệp để trục lợi.
+OpenRouter tổng hợp nội dung, phân biệt điều đã xác minh với giới hạn bằng chứng, gắn nhãn kết luận và trả nguồn để người dùng kiểm tra.
 
-### ⚖️ Cơ quan Chức năng & Thực thi Pháp luật
-Đóng vai trò như lá chắn kỹ thuật số ban đầu hỗ trợ chuyên viên an ninh mạng phát hiện các trang tin giả mạo cơ quan công quyền, bẫy lừa đảo đầu tư trực tuyến và các thông tin gây hoang mang dư luận.
+## 3. Lĩnh vực ứng dụng
 
-### 🛡️ Phòng chống Lừa đảo
-Cung cấp công cụ tự kiểm chứng trực quan giúp người dân nhận biết tin tức giả mạo, phòng chống các thủ đoạn lừa đảo Deepfake gọi video mượn tiền, biên lai chuyển khoản giả và cảnh báo tin đồn thất thiệt.
+### Báo chí – Truyền thông
 
----
+Hỗ trợ phóng viên, biên tập viên lập danh sách nguồn, rà soát ngày đăng, trích dẫn và mâu thuẫn trước khi chuyển sang quy trình xác minh chuyên môn.
 
-## 📊 4. Tiêu Chuẩn Đánh Giá & Hệ Thống 4 Thẻ Nhãn Chuẩn
+### Giáo dục – Nghiên cứu
 
-### Bộ 4 Thẻ Nhãn Phân Loại Kết Luận
-* 🟢 **[ĐÚNG]:** Dữ liệu trùng khớp hoàn toàn với văn bản quy phạm pháp luật, cổng thông tin chính phủ hoặc báo chí chính thống.
-* 🔴 **[SAI]:** Tin giả hoàn toàn, sự kiện bịa đặt, cắt ghép cố ý hoặc mạo danh tổ chức/cá nhân nhằm trục lợi.
-* 🔵 **[CÓ CĂN CỨ]:** Thông tin phản ánh đúng một phần bản chất sự việc hoặc có bằng chứng khách quan xác thực một phần quan trọng.
-* 🟡 **[CHƯA THỂ XÁC ĐỊNH]:** Thiếu dữ liệu đối chứng, tin đồn mới phát sinh hoặc các nguồn tin chính thống đang mâu thuẫn lẫn nhau.
+Hỗ trợ thực hành kỹ năng kiểm chứng, đánh giá nguồn và nhận biết giới hạn của công cụ AI trong môi trường học tập.
 
-### Thang Điểm Độ Tin Cậy Định Lượng (0 - 10/10)
-* **[0/10 - 2/10] Rất Thấp:** Bị cơ quan chức năng bác bỏ, cắt ghép Deepfake rõ rệt, nguy cơ thao túng nghiêm trọng.
-* **[3/10 - 5/10] Thấp đến Trung Bình:** Sai lệch số liệu, suy đoán giật gân, thiếu căn cứ xác thực độc lập.
-* **[6/10 - 8/10] Khá Cao:** Trùng khớp với phần lớn dữ liệu thực tế, logic hợp lý, có bằng chứng từ các hãng thông tấn uy tín.
-* **[9/10 - 10/10] Rất Cao:** Xác thực hoàn toàn từ văn bản pháp luật, cổng thông tin bộ ngành hoặc thông cáo báo chí chính thức.
+### Doanh nghiệp
+
+Hỗ trợ sàng lọc thông tin công khai liên quan đến thương hiệu để chuyển tiếp cho bộ phận truyền thông hoặc chuyên môn.
+
+### Cơ quan chức năng
+
+Hỗ trợ tiếp nhận và phân luồng thông tin cần kiểm tra; không thay thế quy trình nghiệp vụ hoặc chứng cứ pháp lý.
+
+### Cộng đồng người dân
+
+Cung cấp giao diện để rà soát tin đồn, ảnh và liên kết trước khi chia sẻ.

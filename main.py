@@ -11,6 +11,7 @@ import asyncio
 import zipfile
 import tempfile
 import subprocess
+import unicodedata
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections import defaultdict
@@ -59,6 +60,22 @@ def _openai_text_content(text: str) -> dict:
 
 
 def _openai_image_content(data: bytes, mime_type: str) -> dict:
+    try:
+        from PIL import Image, ImageOps
+
+        with Image.open(io.BytesIO(data)) as original:
+            image = ImageOps.exif_transpose(original)
+            if image.width > 1024:
+                target_height = max(1, round(image.height * 1024 / image.width))
+                image = image.resize((1024, target_height), Image.Resampling.LANCZOS)
+            if image.mode != "RGB":
+                image = image.convert("RGB")
+            output = io.BytesIO()
+            image.save(output, format="JPEG", quality=85, optimize=True)
+            data = output.getvalue()
+            mime_type = "image/jpeg"
+    except Exception as exc:
+        raise ValueError(f"Không thể xử lý định dạng ảnh: {exc}") from exc
     encoded = base64.b64encode(data).decode("ascii")
     return {
         "type": "image_url",
@@ -67,13 +84,11 @@ def _openai_image_content(data: bytes, mime_type: str) -> dict:
 
 
 # ==============================================================================
-# 0. ĐIỀU TIẾT GOOGLE API (SINGLE-FLIGHT + COOLDOWN) - CHỐNG RATE LIMIT
+# 0. ĐIỀU TIẾT OPENROUTER API
 #    [VẤN ĐỀ 4] LUÔN ĐẢM BẢO GIẢI PHÓNG SEMAPHORE QUA try/finally
 # ==============================================================================
 
-_ai_concurrency_semaphore = asyncio.BoundedSemaphore(1)
-_last_ai_call_time: float = 0.0
-_ai_cooldown_lock = asyncio.Lock()
+_ai_concurrency_semaphore = asyncio.BoundedSemaphore(2)
 
 
 def _is_retryable_ai_error(err: Exception) -> bool:
@@ -87,12 +102,6 @@ def _is_retryable_ai_error(err: Exception) -> bool:
 
 
 async def _acquire_ai_slot_with_retry(cancelled_check=None, wait_if_busy: bool = True) -> bool:
-    """
-    Chỉ có 1 slot Semaphore; callers may reject immediately instead of queueing.
-    Sau khi acquire được slot, áp dụng Cooldown tối thiểu để tránh burst-rate limit.
-    """
-    global _last_ai_call_time
-
     loop = asyncio.get_running_loop()
     async def is_cancelled() -> bool:
         return bool(await cancelled_check()) if cancelled_check else False
@@ -124,24 +133,10 @@ async def _acquire_ai_slot_with_retry(cancelled_check=None, wait_if_busy: bool =
             except asyncio.TimeoutError:
                 continue
 
-        cooldown = getattr(config, "AI_CALL_COOLDOWN_SECONDS", 2.5)
-        async with _ai_cooldown_lock:
-            now = time.time()
-            elapsed = now - _last_ai_call_time
-            wait_time = max(0.0, cooldown - elapsed)
-            while wait_time > 0:
-                if await is_cancelled():
-                    _release_ai_slot_safely()
-                    acquired = False
-                    return False
-                interval = min(1.0, wait_time)
-                await asyncio.sleep(interval)
-                wait_time -= interval
-            if await is_cancelled():
+        if await is_cancelled():
+            if acquired:
                 _release_ai_slot_safely()
-                acquired = False
-                return False
-            _last_ai_call_time = time.time()
+            return False
 
         return True
     except asyncio.CancelledError:
@@ -303,20 +298,15 @@ class SecurityAndRateLimitMiddleware(BaseHTTPMiddleware):
         is_static = (
             path.startswith("/uploads/")
             or path.startswith("/static/")
-            or path in ["/", "/about.md", "/instruction.md", "/team.json", "/stats_config.json", "/factai_benchmark_report.png", "/architecture-overview.png"]
+            or path in ["/", "/about.md", "/instruction.md", "/stats_config.json", "/factai_benchmark_report.png", "/architecture-overview.png"]
         )
 
-        is_read_get = (
-            method == "GET" and (
-                path.startswith("/api/forum")
-                or path.startswith("/api/history")
-                or path.startswith("/api/tasks/")
-                or path.startswith("/api/verify/")
-                or path in ["/api/auth/me", "/api/config", "/api/ping", "/api/notifications", "/api/benchmark-metrics"]
-            )
-        )
-
-        if not is_admin_bypass and not is_static and path not in exempt_paths and not is_read_get:
+        if (
+            method in {"POST", "PUT", "DELETE"}
+            and not is_admin_bypass
+            and not is_static
+            and path not in exempt_paths
+        ):
             client_ip = request.client.host if request.client else "unknown"
             identifier = f"{client_ip}:{session_token[:10]}" if session_token else client_ip
 
@@ -1730,6 +1720,7 @@ async def followup_endpoint(
     user: Optional[dict] = Depends(get_current_user_dependency),
     db: Session = Depends(database.get_db)
 ):
+    request_received_at = datetime.datetime.now().astimezone()
     slot_acquired = False
     slot_transferred_to_stream = False
     try:
@@ -1762,16 +1753,32 @@ async def followup_endpoint(
             nonlocal slot_acquired
             response_started_at = time.perf_counter()
             first_token_at = None
+            pending_sources_block = ""
+            source_json_splitter = core.SourceJsonStreamSplitter()
+            async def cancel_check():
+                return await request.is_disconnected()
+
             try:
                 async for chunk in core.followup_ai_engine(
                     report_id=req.report_id,
                     question=req.question,
                     report_context=req.report_context,
-                    user_settings=user_cfg
+                    user_settings=user_cfg,
+                    previous_run_id=req.previous_run_id,
+                    request_received_at=request_received_at,
+                    cancel_check=cancel_check,
                 ):
-                    if first_token_at is None and chunk:
+                    report_chunk, source_chunk = source_json_splitter.feed(chunk)
+                    pending_sources_block += source_chunk
+                    if first_token_at is None and report_chunk:
                         first_token_at = time.perf_counter()
-                    yield chunk
+                    if report_chunk:
+                        yield report_chunk
+                final_report_chunk = source_json_splitter.flush()
+                if final_report_chunk:
+                    if first_token_at is None:
+                        first_token_at = time.perf_counter()
+                    yield final_report_chunk
                 completed_at = time.perf_counter()
                 first_token_seconds = (
                     first_token_at - response_started_at
@@ -1784,6 +1791,8 @@ async def followup_endpoint(
                     f"**Thời gian hoàn tất:** "
                     f"{completed_at - response_started_at:.2f} giây\n"
                 )
+                if pending_sources_block:
+                    yield pending_sources_block
             except asyncio.CancelledError:
                 raise
             finally:
@@ -1822,31 +1831,60 @@ def extract_docx_data(content: bytes):
     text_chunks = []
     images = []
     try:
-        with zipfile.ZipFile(io.BytesIO(content)) as z:
-            for filename in z.namelist():
-                if filename.startswith('word/') and filename.endswith('.xml'):
-                    try:
-                        xml_data = z.read(filename)
-                        tree = ET.fromstring(xml_data)
-                        texts = [node.text for node in tree.iter() if node.tag.endswith('}t') and node.text]
-                        if texts:
-                            text_chunks.append("".join(texts))
-                    except Exception:
-                        continue
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            document_xml = archive.read("word/document.xml")
+            tree = ET.fromstring(document_xml)
+            body = next(
+                (node for node in tree.iter() if node.tag.endswith("}body")),
+                None,
+            )
+            if body is None:
+                raise ValueError("Tệp Word không có phần nội dung chính.")
+
+            def read_element(element):
+                parts = []
+                for node in element.iter():
+                    local_name = node.tag.rsplit("}", 1)[-1]
+                    if local_name == "t" and node.text:
+                        parts.append(node.text)
+                    elif local_name == "tab":
+                        parts.append("\t")
+                    elif local_name in {"br", "cr"}:
+                        parts.append("\n")
+                return "".join(parts).strip()
+
+            for block in body:
+                local_name = block.tag.rsplit("}", 1)[-1]
+                if local_name == "p":
+                    paragraph = read_element(block)
+                    if paragraph:
+                        text_chunks.append(paragraph)
+                elif local_name == "tbl":
+                    for row in block:
+                        if not row.tag.endswith("}tr"):
+                            continue
+                        cells = [
+                            read_element(cell)
+                            for cell in row
+                            if cell.tag.endswith("}tc")
+                        ]
+                        if any(cells):
+                            text_chunks.append(" | ".join(cells))
 
             mime_map = {
                 "jpg": "image/jpeg", "jpeg": "image/jpeg",
                 "png": "image/png", "webp": "image/webp",
                 "gif": "image/gif", "bmp": "image/bmp"
             }
-            for filename in z.namelist():
-                if filename.startswith('word/media/'):
+            for filename in archive.namelist():
+                if filename.startswith("word/media/"):
                     ext = filename.split('.')[-1].lower()
                     if ext in mime_map:
-                        img_bytes = z.read(filename)
+                        img_bytes = archive.read(filename)
                         images.append(_openai_image_content(img_bytes, mime_map[ext]))
-    except Exception:
-        pass
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile, ET.ParseError) as exc:
+        print(f"[DOCX PROCESS ERROR] Không thể đọc nội dung Word: {exc}")
+        return f"[Không thể trích xuất nội dung Word: {exc}]", []
 
     full_text = "\n".join(text_chunks).strip()
     return full_text, images
@@ -1932,6 +1970,63 @@ def extract_video_keyframes_with_timestamps(
                 pass
 
 
+def extract_video_grid(video_bytes: bytes, video_ext: str) -> tuple[bytes, list[str]]:
+    import cv2
+    from PIL import Image, ImageDraw, ImageOps
+
+    safe_ext = re.sub(r"[^a-zA-Z0-9]", "", str(video_ext or "mp4")) or "mp4"
+    temp_path = None
+    capture = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=f".{safe_ext}", delete=False) as temp_file:
+            temp_file.write(video_bytes)
+            temp_path = temp_file.name
+
+        capture = cv2.VideoCapture(temp_path)
+        if not capture.isOpened():
+            raise ValueError("Không thể mở tệp video để trích xuất khung hình.")
+        frame_count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+        fps = float(capture.get(cv2.CAP_PROP_FPS) or 0)
+        if frame_count <= 0:
+            raise ValueError("Video không có khung hình hợp lệ.")
+
+        tile_width, tile_height = 320, 180
+        grid = Image.new("RGB", (tile_width * 3, tile_height), color=(18, 24, 35))
+        draw = ImageDraw.Draw(grid)
+        timestamps = []
+        for index, percentage in enumerate((0.15, 0.50, 0.85)):
+            frame_index = min(frame_count - 1, round((frame_count - 1) * percentage))
+            capture.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
+            success, frame = capture.read()
+            if not success:
+                continue
+            timestamp_seconds = frame_index / fps if fps > 0 else 0
+            timestamp = f"{timestamp_seconds:.2f}s ({int(percentage * 100)}%)"
+            timestamps.append(timestamp)
+            rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            tile = Image.fromarray(rgb_frame)
+            tile = ImageOps.contain(tile, (tile_width, tile_height), Image.Resampling.LANCZOS)
+            x = index * tile_width + (tile_width - tile.width) // 2
+            y = (tile_height - tile.height) // 2
+            grid.paste(tile, (x, y))
+            draw.rectangle(
+                (index * tile_width, tile_height - 25, (index + 1) * tile_width, tile_height),
+                fill=(0, 0, 0)
+            )
+            draw.text((index * tile_width + 8, tile_height - 21), timestamp, fill=(255, 255, 255))
+
+        if not timestamps:
+            raise ValueError("Không trích xuất được khung hình đại diện từ video.")
+        output = io.BytesIO()
+        grid.save(output, format="JPEG", quality=85, optimize=True)
+        return output.getvalue(), timestamps
+    finally:
+        if capture is not None:
+            capture.release()
+        if temp_path and os.path.exists(temp_path):
+            os.unlink(temp_path)
+
+
 def _is_allowed_image_mime(mime: str) -> bool:
     """[STRICT GUARD] Chỉ cho phép các mime ảnh đã hỗ trợ."""
     if not mime:
@@ -1969,17 +2064,12 @@ def process_uploaded_file(file_name: str, content: bytes, content_type: str) -> 
     # VIDEO - CROSS-MODAL DECOMPOSITION PIPELINE
     if content_type.startswith("video/") or audio_transcriber.is_video_extension(ext):
         parts: List[Any] = []
-
-        keyframes = extract_video_keyframes_with_timestamps(
-            content,
-            num_frames=config.VIDEO_KEYFRAME_COUNT,
-            max_size=config.VIDEO_KEYFRAME_MAX_SIZE,
-            quality=config.VIDEO_KEYFRAME_QUALITY
-        )
-
-        total_duration_sec = 0.0
-        if keyframes:
-            total_duration_sec = keyframes[-1]["timestamp_sec"]
+        grid_image = None
+        frame_timestamps = []
+        try:
+            grid_image, frame_timestamps = extract_video_grid(content, ext)
+        except Exception as ex:
+            print(f"[VIDEO GRID ERROR]: {ex}")
 
         video_audio_wav = audio_transcriber.extract_audio_from_video_ffmpeg(content, video_ext=ext)
         transcript_video = ""
@@ -2001,29 +2091,21 @@ def process_uploaded_file(file_name: str, content: bytes, content_type: str) -> 
 
         header_text = (
             f"=== 🎥 DỮ LIỆU VIDEO ĐÃ ĐƯỢC PHÂN TÁCH ĐA PHƯƠNG THỨC: {safe_name} ===\n"
-            f"- Tổng thời lượng ước tính: {total_duration_sec:.1f} giây\n"
-            f"- Số keyframe trích xuất: {len(keyframes)}\n"
+            f"- Khung hình đại diện: {', '.join(frame_timestamps) or 'không trích xuất được'}\n"
+            f"- Các khung hình được ghép thành một ảnh lưới duy nhất.\n"
             f"- Có luồng âm thanh: {'Có' if video_audio_wav else 'Không'}\n"
             f"\n"
-            f"⚠️ **HƯỚNG DẪN PHÂN TÍCH ĐỐI SOÁT CHÉO (CROSS-MODAL FORENSICS):**\n"
-            f"- Bạn đang XEM các khung hình ảnh (keyframes) bên dưới, mỗi khung có timestamp cụ thể.\n"
-            f"- Bạn cũng đọc BẢN GỠ BĂNG LỜI THOẠI có mốc thời gian tương ứng.\n"
-            f"- BẮT BUỘC đối chiếu: Khẩu hình miệng tại mỗi keyframe có khớp với âm tiết được nói tại giây đó không?\n"
-            f"- Kiểm tra biểu cảm cơ mặt có biến đổi theo ngữ điệu giọng nói không?\n"
-            f"- Kiểm tra viền cằm, chân tóc, ánh sáng có flickering giữa các keyframe không?\n"
+            f"- Quan sát ảnh lưới để mô tả khách quan bối cảnh và dấu hiệu chỉnh sửa.\n"
+            f"- Đối chiếu hình ảnh với transcript/audio profile nếu có.\n"
             f"=== KẾT THÚC HEADER VIDEO ===\n"
         )
         parts.append(_openai_text_content(header_text))
-
-        for idx, kf in enumerate(keyframes, start=1):
+        if grid_image:
+            parts.append(_openai_image_content(grid_image, "image/jpeg"))
+        else:
             parts.append(_openai_text_content(
-                f"\n📸 **[ẢNH KEYFRAME #{idx} - Mốc thời gian: {kf['timestamp_str']}s]** "
-                f"(frame_index={kf['frame_index']}):"
+                "[Không trích xuất được ảnh lưới video; chỉ có thể phân tích transcript/audio nếu có.]"
             ))
-            try:
-                parts.append(_openai_image_content(kf["bytes"], "image/jpeg"))
-            except Exception as ex:
-                print(f"[VIDEO KEYFRAME STRICT GUARD WARN]: Bỏ qua keyframe #{idx} do lỗi mã hóa - {ex}")
 
         if timestamped_segments:
             ts_transcript_text = audio_transcriber.generate_timestamped_transcript_text(
@@ -2086,9 +2168,22 @@ def process_uploaded_file(file_name: str, content: bytes, content_type: str) -> 
             from pypdf import PdfReader
 
             reader = PdfReader(io.BytesIO(content))
-            pdf_text = "\n".join(page.extract_text() or "" for page in reader.pages).strip()
-            if not pdf_text:
-                pdf_text = "[PDF không chứa lớp văn bản có thể trích xuất; cần OCR để đọc tài liệu scan.]"
+            page_texts = []
+            has_extractable_text = False
+            for page_number, page in enumerate(reader.pages, start=1):
+                page_text = (page.extract_text() or "").strip()
+                has_extractable_text = has_extractable_text or bool(page_text)
+                page_texts.append(
+                    f"[Trang {page_number}]\n{page_text}"
+                    if page_text
+                    else f"[Trang {page_number}: không trích xuất được lớp văn bản.]"
+                )
+            pdf_text = "\n\n".join(page_texts).strip()
+            if not has_extractable_text:
+                pdf_text += (
+                    "\n\n[HỆ THỐNG]: PDF này có thể là bản scan hoặc không có lớp "
+                    "văn bản; nội dung hình ảnh chưa được OCR."
+                )
             return [
                 _openai_text_content(
                     f"--- NỘI DUNG TỆP PDF ({safe_name}) ---\n{pdf_text}\n--- KẾT THÚC TỆP PDF ---"
@@ -2100,6 +2195,12 @@ def process_uploaded_file(file_name: str, content: bytes, content_type: str) -> 
 
     # WORD (DOCX/DOC)
     if ext in ["docx", "doc"]:
+        if ext == "doc":
+            message = (
+                f"[Không thể đọc tệp Word cũ '{safe_name}'. "
+                "Hãy lưu tệp dưới định dạng .docx rồi tải lại.]"
+            )
+            return [_openai_text_content(message)], message
         text, images = extract_docx_data(content)
         parts = []
         extracted_text = text
@@ -2116,35 +2217,84 @@ def process_uploaded_file(file_name: str, content: bytes, content_type: str) -> 
 
     # EXCEL
     if ext in ["xlsx", "xls"]:
+        workbook = None
         try:
             import openpyxl
-            wb = openpyxl.load_workbook(io.BytesIO(content), data_only=True)
+            workbook = openpyxl.load_workbook(
+                io.BytesIO(content),
+                data_only=True,
+                read_only=True,
+            )
             sheets_text = []
-            for sheet in wb.sheetnames:
-                ws = wb[sheet]
+            for sheet in workbook.sheetnames:
+                ws = workbook[sheet]
                 sheets_text.append(f"[Trang tính: {sheet}]")
-                for row in ws.iter_rows(values_only=True):
-                    row_vals = [str(cell).strip() for cell in row if cell is not None and str(cell).strip()]
+                for row in ws.iter_rows():
+                    last_nonempty = max(
+                        (
+                            index
+                            for index, cell in enumerate(row)
+                            if cell.value is not None and str(cell.value).strip()
+                        ),
+                        default=-1,
+                    )
+                    row_vals = [
+                        str(cell.value).strip() if cell.value is not None else ""
+                        for cell in row[:last_nonempty + 1]
+                    ]
                     if row_vals:
-                        sheets_text.append(" | ".join(row_vals))
+                        sheets_text.append(
+                            f"[Hàng {row[0].row}] " + "\t".join(row_vals)
+                        )
             full_sheet_txt = "\n".join(sheets_text)
             return [_openai_text_content(
                 f"--- NỘI DUNG TỆP EXCEL ({safe_name}) ---\n{full_sheet_txt}\n--- KẾT THÚC TỆP ---"
             )], full_sheet_txt
-        except Exception:
-            pass
+        except Exception as ex:
+            print(f"[EXCEL PROCESS ERROR] Không thể đọc '{safe_name}': {ex}")
+            message = (
+                f"[Không thể trích xuất bảng tính '{safe_name}': {ex}. "
+                "Hãy tải lại tệp .xlsx hợp lệ.]"
+            )
+            return [_openai_text_content(message)], message
+        finally:
+            if workbook is not None:
+                workbook.close()
 
     # TEXT/CSV/PLAIN
-    try:
-        decoded_txt = content.decode("utf-8")
-        return [_openai_text_content(
-            f"--- NỘI DUNG TỆP ({safe_name}) ---\n{decoded_txt}\n--- KẾT THÚC TỆP ---"
-        )], decoded_txt
-    except Exception:
-        decoded_latin = content.decode("latin-1", errors="ignore")
-        return [_openai_text_content(
-            f"--- NỘI DUNG TỆP ({safe_name}) ---\n{decoded_latin}\n--- KẾT THÚC TỆP ---"
-        )], decoded_latin
+    text_extensions = {
+        "txt", "md", "csv", "tsv", "json", "xml", "html", "htm",
+        "log", "yaml", "yml", "ini",
+    }
+    if ext not in text_extensions and not content_type.startswith("text/"):
+        message = f"[Định dạng tệp '{safe_name}' chưa được hỗ trợ để trích xuất nội dung.]"
+        return [_openai_text_content(message)], message
+
+    encodings = []
+    if content.startswith((b"\xff\xfe", b"\xfe\xff")):
+        encodings.append("utf-16")
+    elif len(content) >= 4 and len(content) % 2 == 0:
+        even_nulls = content[0::2].count(0)
+        odd_nulls = content[1::2].count(0)
+        null_ratio = max(even_nulls, odd_nulls) / (len(content) / 2)
+        if null_ratio >= 0.3:
+            encodings.append("utf-16-le" if odd_nulls > even_nulls else "utf-16-be")
+    encodings.append("utf-8-sig")
+    encodings.extend(("cp1258", "cp1252"))
+
+    decoded_text = None
+    for encoding in encodings:
+        try:
+            decoded_text = content.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    if decoded_text is None:
+        message = f"[Không thể giải mã văn bản trong tệp '{safe_name}'.]"
+        return [_openai_text_content(message)], message
+    return [_openai_text_content(
+        f"--- NỘI DUNG TỆP ({safe_name}) ---\n{decoded_text}\n--- KẾT THÚC TỆP ---"
+    )], decoded_text
 
 
 def truncate_words(text: str, max_words: int) -> str:
@@ -2164,13 +2314,14 @@ async def chat_endpoint(
     prompt: str = Form(""),
     urls: str = Form("[]"),
     report_id: str = Form(""),
-    force_duckduckgo: bool = Form(False),
     reused_media: str = Form("[]"),
-    benchmark_api_key: str = Form(""),
+    pasted_images: str = Form("[]"),
+    max_results: int = Form(0),
     files: List[UploadFile] = File(None),
     user: Optional[dict] = Depends(get_current_user_dependency),
     db: Session = Depends(database.get_db)
 ):
+    request_received_at = datetime.datetime.now().astimezone()
     slot_acquired = False
     slot_transferred_to_stream = False
     try:
@@ -2191,14 +2342,6 @@ async def chat_endpoint(
                     "detail": key_err
                 }
             )
-        if benchmark_api_key.strip():
-            if request.client is None or request.client.host not in {"127.0.0.1", "::1"}:
-                raise HTTPException(
-                    status_code=403,
-                    detail="Chỉ cho phép API key benchmark tạm thời từ kết nối loopback."
-                )
-            user_cfg = {**user_cfg, "api_key": benchmark_api_key.strip()}
-
         slot_acquired = await _acquire_ai_slot_with_retry(
             request.is_disconnected,
             wait_if_busy=False
@@ -2211,11 +2354,27 @@ async def chat_endpoint(
 
         max_prompt_words = user_cfg.get("max_prompt_words", 3500)
         max_files = user_cfg.get("max_files", 5)
-        max_url_words = user_cfg.get("max_url_words", 3500)
         max_audio_words = user_cfg.get("max_audio_words", 3500)
+        configured_max_results = max_results or user_cfg.get(
+            "exa_max_results", config.DEFAULT_EXA_MAX_RESULTS
+        )
+        configured_max_results = max(1, min(20, int(configured_max_results)))
 
-        raw_prompt_text = core.clean_existing_sources_block(prompt.strip())
+        raw_prompt_text = unicodedata.normalize(
+            "NFC",
+            core.clean_existing_sources_block(prompt.strip())
+        )
+        raw_prompt_text = re.sub(r"[^\S\n]+", " ", raw_prompt_text)
+        raw_prompt_text = re.sub(r"\n{3,}", "\n\n", raw_prompt_text)
         raw_prompt_text = core.deduplicate_text_urls(raw_prompt_text)
+        if len(raw_prompt_text) > 10000:
+            truncation_notice = (
+                "\n\n[HỆ THỐNG]: Nội dung đã được cắt tại giới hạn 10.000 ký tự."
+            )
+            raw_prompt_text = (
+                raw_prompt_text[:10000 - len(truncation_notice)].rstrip()
+                + truncation_notice
+            )
 
         prompt_word_count = len(raw_prompt_text.split())
         if prompt_word_count > max_prompt_words:
@@ -2230,8 +2389,52 @@ async def chat_endpoint(
         crawled_url_text = ""
 
         if raw_prompt_text:
-            context_data.append(raw_prompt_text)
+            context_data.append({"type": "text", "text": raw_prompt_text})
             user_display_parts.append(raw_prompt_text)
+
+        try:
+            parsed_pasted_images = json.loads(pasted_images) if pasted_images else []
+        except json.JSONDecodeError:
+            parsed_pasted_images = []
+        if not isinstance(parsed_pasted_images, list):
+            parsed_pasted_images = []
+
+        for idx, image_data in enumerate(parsed_pasted_images):
+            if not isinstance(image_data, str) or not image_data.strip():
+                continue
+            encoded_data = image_data.split(",", 1)[1] if image_data.startswith("data:") and "," in image_data else image_data
+            try:
+                image_bytes = base64.b64decode(encoded_data, validate=True)
+                from PIL import Image, ImageOps
+
+                with Image.open(io.BytesIO(image_bytes)) as pasted_image:
+                    normalized_image = ImageOps.exif_transpose(pasted_image).convert("RGBA")
+                    png_buffer = io.BytesIO()
+                    normalized_image.save(png_buffer, format="PNG", optimize=True)
+                    image_bytes = png_buffer.getvalue()
+                unique_filename = (
+                    f"{int(datetime.datetime.now().timestamp())}_clipboard_"
+                    f"{random.randint(100000, 999999)}_{idx}.png"
+                )
+                saved_filepath = os.path.join(UPLOAD_DIR, unique_filename)
+                with open(saved_filepath, "wb") as file_out:
+                    file_out.write(image_bytes)
+
+                processed_parts, extracted_text = await anyio.to_thread.run_sync(
+                    process_uploaded_file,
+                    unique_filename,
+                    image_bytes,
+                    "image/png"
+                )
+                context_data.extend(processed_parts)
+                media_metadata_list.append({
+                    "type": "image",
+                    "file_url": f"/uploads/{unique_filename}",
+                    "filename": unique_filename,
+                    "extracted_text": extracted_text[:1500] if extracted_text else ""
+                })
+            except Exception as exc:
+                print(f"[CHAT CLIPBOARD IMAGE] Không thể lưu ảnh dán: {exc}")
 
         try:
             parsed_urls = json.loads(urls) if urls else []
@@ -2247,19 +2450,13 @@ async def chat_endpoint(
         )
         for u in clean_parsed_urls:
             canon = core.clean_canonical_url(u)
+            if u not in raw_prompt_text:
+                context_data.append({
+                    "type": "text",
+                    "text": f"URL người dùng cung cấp để kiểm tra: {u}",
+                })
             if canon not in raw_prompt_text.lower():
                 user_display_parts.append(u)
-
-        if clean_parsed_urls:
-            crawled_dict = await anyio.to_thread.run_sync(
-                core.scrape_urls_parallel,
-                clean_parsed_urls,
-                max(3000, max_url_words * 20)
-            )
-            crawled_results = [f"DỮ LIỆU CÀO TRỰC TIẾP TỪ URL ({u}):\n{txt}" for u, txt in crawled_dict.items()]
-            crawled_url_text = "\n\n".join(crawled_results)
-            url_text_limited = truncate_words(crawled_url_text, max_url_words)
-            context_data.append(url_text_limited)
 
         try:
             parsed_reused_media = json.loads(reused_media) if reused_media else []
@@ -2352,31 +2549,6 @@ async def chat_endpoint(
 
         final_report_id = report_id.strip() if report_id and report_id.strip() else f"fact_{int(datetime.datetime.now().timestamp())}_{random.randint(100, 999)}"
 
-        if not context_data and report_id:
-            old_record = core.get_report_by_id(db, report_id)
-            if old_record:
-                if old_record.get("raw_prompt"):
-                    cleaned_old_prompt = core.clean_existing_sources_block(old_record["raw_prompt"])
-                    cleaned_old_prompt = core.deduplicate_text_urls(cleaned_old_prompt)
-                    context_data.append(cleaned_old_prompt)
-                    user_display_parts.append(cleaned_old_prompt)
-                if old_record.get("urls"):
-                    clean_old_urls = core.deduplicate_urls(old_record["urls"])
-                    crawled_dict = await anyio.to_thread.run_sync(core.scrape_urls_parallel, clean_old_urls, 3000)
-                    crawled_results = [f"DỮ LIỆU CÀO TRỰC TIẾP TỪ URL ({u}):\n{txt}" for u, txt in crawled_dict.items()]
-                    context_data.append("\n\n".join(crawled_results))
-                if old_record.get("media"):
-                    for om in old_record["media"]:
-                        rel_p = om.get("file_url", "").lstrip("/")
-                        if os.path.exists(rel_p):
-                            with open(rel_p, "rb") as fl:
-                                fb = fl.read()
-                            pp, _ = await anyio.to_thread.run_sync(
-                                process_uploaded_file, om.get("filename", "file"), fb, ""
-                            )
-                            context_data.extend(pp)
-                            media_metadata_list.append(om)
-
         if not context_data:
             raise HTTPException(status_code=400, detail="Không có dữ liệu đầu vào để phân tích.")
 
@@ -2408,11 +2580,42 @@ async def chat_endpoint(
             first_token_at = None
             full_text_buffer = []
             source_collector = []
+            search_queries_collector = []
+            pending_sources_block = ""
             final_status_set = False
             ai_generator = None
+            score_stream_normalizer = core.ReportScoreStreamNormalizer()
+            source_json_splitter = core.SourceJsonStreamSplitter()
+
+            async def forward_stream_chunk(text):
+                nonlocal first_token_at
+                if first_token_at is None and text:
+                    first_token_at = time.perf_counter()
+                full_text_buffer.append(text)
+                await task_manager.append_chunk(final_report_id, text)
+                yield text
+
+            async def handle_generated_chunk(chunk):
+                nonlocal pending_sources_block
+                report_chunk, source_chunk = source_json_splitter.feed(chunk)
+                if source_chunk:
+                    pending_sources_block += source_chunk
+                if report_chunk:
+                    for ready_chunk in score_stream_normalizer.feed(report_chunk):
+                        async for output_chunk in forward_stream_chunk(ready_chunk):
+                            yield output_chunk
 
             try:
                 await task_manager.start_task(final_report_id)
+                async def cancel_check():
+                    task_state = task_manager.get_task_status(final_report_id)
+                    if task_state and task_state.get("status") in (
+                        config.TASK_STATUS_STOPPED,
+                        config.TASK_STATUS_CANCELLED,
+                    ):
+                        return True
+                    return await request.is_disconnected()
+
                 ai_generator = core.ai_engine(
                     contents=context_data,
                     user_display_query=clean_user_display,
@@ -2424,21 +2627,30 @@ async def chat_endpoint(
                     user_id=user_id,
                     username=username,
                     sources_collector=source_collector,
-                    force_duckduckgo=force_duckduckgo
+                    max_results=configured_max_results,
+                    request_received_at=request_received_at,
+                    cancel_check=cancel_check,
+                    search_queries_collector=search_queries_collector,
                 )
 
                 async for chunk in ai_generator:
-                    if first_token_at is None and chunk:
-                        first_token_at = time.perf_counter()
-                    # [VẤN ĐỀ 4] Kiểm tra xem task có bị đánh dấu cancel chưa
                     task_state = task_manager.get_task_status(final_report_id)
-                    if task_state and task_state.get("status") in (config.TASK_STATUS_STOPPED, config.TASK_STATUS_CANCELLED):
-                        # Người dùng đã dừng => Ngừng stream
+                    if task_state and task_state.get("status") in (
+                        config.TASK_STATUS_STOPPED,
+                        config.TASK_STATUS_CANCELLED,
+                    ):
                         break
+                    async for output_chunk in handle_generated_chunk(chunk):
+                        yield output_chunk
 
-                    full_text_buffer.append(chunk)
-                    await task_manager.append_chunk(final_report_id, chunk)
-                    yield chunk
+                final_report_chunk = source_json_splitter.flush()
+                if final_report_chunk:
+                    for ready_chunk in score_stream_normalizer.feed(final_report_chunk):
+                        async for output_chunk in forward_stream_chunk(ready_chunk):
+                            yield output_chunk
+                for ready_chunk in score_stream_normalizer.flush():
+                    async for output_chunk in forward_stream_chunk(ready_chunk):
+                        yield output_chunk
 
                 # Kiểm tra trạng thái cuối
                 final_task_state = task_manager.get_task_status(final_report_id)
@@ -2447,6 +2659,13 @@ async def chat_endpoint(
                 complete_response = "".join(full_text_buffer)
 
                 if final_status == config.TASK_STATUS_STOPPED:
+                    closed_response = core.close_thinking_block(complete_response)
+                    thinking_end = closed_response[len(complete_response):]
+                    if thinking_end:
+                        full_text_buffer.append(thinking_end)
+                        await task_manager.append_chunk(final_report_id, thinking_end)
+                        yield thinking_end
+                        complete_response = closed_response
                     # [VẤN ĐỀ 4] Đã dừng bởi người dùng
                     await task_manager.stop_task(final_report_id, partial_text=complete_response)
                     with database.SessionLocal() as bg_session:
@@ -2454,6 +2673,12 @@ async def chat_endpoint(
                     yield f"\n\n{config.STOPPED_BY_USER_MSG}"
                     final_status_set = True
                 elif final_status == config.TASK_STATUS_CANCELLED:
+                    closed_response = core.close_thinking_block(complete_response)
+                    thinking_end = closed_response[len(complete_response):]
+                    if thinking_end:
+                        full_text_buffer.append(thinking_end)
+                        await task_manager.append_chunk(final_report_id, thinking_end)
+                        complete_response += thinking_end
                     # [VẤN ĐỀ 4] Bị hủy do mất kết nối
                     with database.SessionLocal() as bg_session:
                         core.mark_status_cancelled(bg_session, final_report_id, partial_text=complete_response)
@@ -2479,6 +2704,21 @@ async def chat_endpoint(
                     yield timing_footer
                     complete_response += timing_footer
 
+                    if pending_sources_block:
+                        full_text_buffer.append(pending_sources_block)
+                        await task_manager.append_chunk(final_report_id, pending_sources_block)
+                        yield pending_sources_block
+                        complete_response += pending_sources_block
+                    else:
+                        pending_sources_block = core._serialize_sources_json(
+                            source_collector,
+                            configured_max_results
+                        )
+                        full_text_buffer.append(pending_sources_block)
+                        await task_manager.append_chunk(final_report_id, pending_sources_block)
+                        yield pending_sources_block
+                        complete_response += pending_sources_block
+
                     # Hoàn tất thành công
                     await task_manager.complete_task(final_report_id, complete_response)
 
@@ -2489,14 +2729,30 @@ async def chat_endpoint(
                             status=config.TASK_STATUS_COMPLETED,
                             response_text=complete_response,
                             sources=source_collector,
-                            search_queries=[]
+                            search_queries=search_queries_collector
                         )
                     final_status_set = True
 
             except asyncio.CancelledError:
                 # [VẤN ĐỀ 4] Client ngắt kết nối
                 print(f"[CHAT STREAM] Client ngắt kết nối cho report {final_report_id}")
+                final_report_chunk = source_json_splitter.flush()
+                if final_report_chunk:
+                    for ready_chunk in score_stream_normalizer.feed(final_report_chunk):
+                        full_text_buffer.append(ready_chunk)
+                        await task_manager.append_chunk(final_report_id, ready_chunk)
+                for ready_chunk in score_stream_normalizer.flush():
+                    full_text_buffer.append(ready_chunk)
+                    await task_manager.append_chunk(final_report_id, ready_chunk)
                 partial = "".join(full_text_buffer)
+                closed_partial = core.close_thinking_block(partial)
+                closure = closed_partial[len(partial):]
+                if closure:
+                    partial = closed_partial
+                    full_text_buffer.append(closure)
+                    await task_manager.append_chunk(
+                        final_report_id, closure
+                    )
                 task_state = task_manager.get_task_status(final_report_id)
                 if task_state and task_state.get("status") == config.TASK_STATUS_STOPPED:
                     with database.SessionLocal() as bg_session:
@@ -2510,7 +2766,27 @@ async def chat_endpoint(
 
             except Exception as ex:
                 friendly_err = core.format_friendly_ai_error(ex)
+                final_report_chunk = source_json_splitter.flush()
+                if final_report_chunk:
+                    for ready_chunk in score_stream_normalizer.feed(final_report_chunk):
+                        full_text_buffer.append(ready_chunk)
+                        await task_manager.append_chunk(final_report_id, ready_chunk)
+                for ready_chunk in score_stream_normalizer.flush():
+                    full_text_buffer.append(ready_chunk)
+                    await task_manager.append_chunk(final_report_id, ready_chunk)
+                partial = "".join(full_text_buffer)
+                closure_chunk = ""
+                closed_partial = core.close_thinking_block(partial)
+                closure_chunk = closed_partial[len(partial):]
+                if closure_chunk:
+                    full_text_buffer.append(closure_chunk)
+                    await task_manager.append_chunk(final_report_id, closure_chunk)
                 await task_manager.fail_task(final_report_id, friendly_err)
+                final_status_set = True
+                error_chunk = f"\n\n> ⚠️ **THÔNG BÁO TỪ FACTAI SHIELD:**\n> {friendly_err}\n"
+                source_chunk = core._serialize_sources_json([], configured_max_results)
+                full_text_buffer.extend((error_chunk, source_chunk))
+                await task_manager.append_chunk(final_report_id, error_chunk + source_chunk)
                 with database.SessionLocal() as bg_session:
                     core.update_fact_check_final(
                         db=bg_session,
@@ -2518,11 +2794,10 @@ async def chat_endpoint(
                         status=config.TASK_STATUS_ERROR,
                         response_text="".join(full_text_buffer),
                         sources=[],
-                        search_queries=[],
+                        search_queries=search_queries_collector,
                         error_message=friendly_err
                     )
-                final_status_set = True
-                yield f"\n\n> ⚠️ **THÔNG BÁO TỪ FACTAI SHIELD:**\n> {friendly_err}\n"
+                yield closure_chunk + error_chunk + source_chunk
 
             finally:
                 # [VẤN ĐỀ 4] LUÔN đảm bảo task được đánh dấu kết thúc nếu chưa
@@ -2726,52 +3001,6 @@ def get_stats():
     }
     if os.path.exists("stats_config.json"):
         with open("stats_config.json", "r", encoding="utf-8") as f:
-            data = json.load(f)
-    else:
-        data = fallback
-    return Response(content=json.dumps(data, ensure_ascii=False), media_type="application/json; charset=utf-8", headers={"Cache-Control": "no-cache"})
-
-@app.get("/team.json")
-def get_team():
-    fallback = {
-        "project_name": "FactAI Shield",
-        "project_title": "Hệ Thống Xác Minh Dữ Liệu & Kiểm Chứng Nguồn Tin Số",
-        "institution": "Trường THPT số 1 Đức Phổ",
-        "academic_year": "2025 - 2026",
-        "profiles": [
-            {
-                "id": "author_1",
-                "type": "author",
-                "role": "Tác giả dự án",
-                "name": "Võ Nguyễn Đăng Khôi",
-                "organization": "Trường THPT số 1 Đức Phổ",
-                "department": "",
-                "avatar_initial": "K",
-                "avatar_gradient": "linear-gradient(135deg, #06b6d4 0%, #6366f1 100%)",
-                "badge": "Lập trình viên & Thiết kế Kiến trúc",
-                "badge_class": "badge-developer",
-                "expertise": "Phát triển hệ thống Backend (FastAPI / Synchronous ORM), Xây dựng Pipeline AI Đa phương thức và Công cụ đối soát nguồn tin thời gian thực.",
-                "contact": "dangkhoiquangngai@gmail.com"
-            },
-            {
-                "id": "advisor_1",
-                "type": "advisor",
-                "role": "Cố vấn chuyên môn",
-                "name": "Giáo Viên Hướng Dẫn KHKT",
-                "organization": "Trường THPT số 1 Đức Phổ",
-                "department": "",
-                "avatar_initial": "GV",
-                "avatar_gradient": "linear-gradient(135deg, #6366f1 0%, #a855f7 100%)",
-                "badge": "Giáo viên hướng dẫn",
-                "badge_class": "badge-advisor",
-                "expertise": "Định hướng phương pháp luận nghiên cứu khoa học, chuẩn hóa hồ sơ kỹ thuật và giám sát quy chuẩn an toàn đạo đức thông tin của dự án.",
-                "contact": "contact@thptso1ducpho.edu.vn"
-            }
-        ]
-    }
-    team_path = os.path.join(APP_DIR, "team.json")
-    if os.path.isfile(team_path):
-        with open(team_path, "r", encoding="utf-8") as f:
             data = json.load(f)
     else:
         data = fallback

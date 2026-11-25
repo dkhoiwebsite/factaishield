@@ -5,8 +5,10 @@
 # ==============================================================================
 
 import re
-from typing import List, Optional, Literal, Dict, Any
+from typing import List, Optional, Literal, Dict, Any, Union
 from pydantic import BaseModel, Field, field_validator, model_validator
+
+import config
 
 # ------------------------------------------------------------------------------
 # 1. SCHEMAS XÁC THỰC NGƯỜI DÙNG & TÀI KHOẢN
@@ -160,12 +162,33 @@ class DeleteForumPostRequest(BaseModel):
 class ConfigRequest(BaseModel):
     model: str
     api_key: str = ""
+    exa_api_key: str = ""
     system_prompt: str
     max_prompt_words: int = 3500
     max_files: int = 5
     max_url_words: int = 3500
     max_audio_words: int = 3500
     audio_transcription_language: str = "vi-VN"
+    exa_agent_effort: Literal[
+        "minimal", "low", "medium", "high", "xhigh", "auto"
+    ] = config.DEFAULT_EXA_AGENT_EFFORT
+    exa_agent_timeout_seconds: int = Field(
+        default=config.EXA_AGENT_TIMEOUT_SECONDS, ge=15, le=900
+    )
+    exa_agent_max_cost_dollars: float = Field(
+        default=config.EXA_AGENT_MAX_COST_DOLLARS, ge=1, le=100
+    )
+    exa_max_results: int = Field(default=config.DEFAULT_EXA_MAX_RESULTS, ge=1, le=20)
+    exa_include_domains: str = ""
+    exa_exclude_domains: str = config.DEFAULT_EXA_EXCLUDE_DOMAINS
+    exa_search_type: Optional[
+        Literal["auto", "fast", "instant", "deep", "deep-reasoning"]
+    ] = Field(default=None, deprecated=True)
+    exa_text_max_chars: Optional[int] = Field(default=None, deprecated=True)
+    exa_highlights_max_chars: Optional[int] = Field(default=None, deprecated=True)
+    exa_category: Optional[
+        Literal["", "news", "research paper", "company"]
+    ] = Field(default=None, deprecated=True)
 
 
 # ------------------------------------------------------------------------------
@@ -242,6 +265,7 @@ class FollowupRequest(BaseModel):
     report_id: str
     question: str
     report_context: str = ""
+    previous_run_id: Optional[str] = None
 
 
 class DedupCheckRequest(BaseModel):
@@ -269,7 +293,7 @@ DomainClassificationType = Literal[
 StandardVerdictType = Literal[
     "ĐÚNG",
     "SAI",
-    "CÓ CĂN CỨ",
+    "ĐÚNG MỘT PHẦN",
     "CHƯA THỂ XÁC ĐỊNH",
     "BÀI ĐĂNG CỘNG ĐỒNG"
 ]
@@ -296,6 +320,8 @@ class SourceVerifiedItem(BaseModel):
     http_status: int = 200
     content_hash: str = ""
     snippet_preview: str = ""
+    confidence: Optional[Union[str, float]] = None
+    field: Optional[str] = None
 
 
 class VerdictItem(BaseModel):
