@@ -1,4 +1,5 @@
 import io
+import logging
 import os
 import re
 import time
@@ -52,6 +53,7 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(APP_DIR, "static")
 BENCHMARK_OUTPUT_DIR = os.path.abspath(os.path.join(APP_DIR, "..", "Benchmark"))
+logger = logging.getLogger(__name__)
 
 
 def _openai_text_content(text: str) -> dict:
@@ -211,13 +213,58 @@ def _is_admin_session_token(token: str) -> bool:
     except Exception:
         return False
 
-def _is_same_origin_browser_request(request: Request) -> bool:
-    request_host = request.headers.get("host", "").casefold()
-    if not request_host:
-        return False
-    forwarded_scheme = request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
-    request_scheme = forwarded_scheme if forwarded_scheme in {"http", "https"} else request.url.scheme
 
+def _first_forwarded_value(value: str) -> str:
+    return value.split(",", 1)[0].strip()
+
+
+def _normalized_host(host_value: str, scheme: str) -> Optional[Tuple[str, Optional[int]]]:
+    try:
+        parsed = urlsplit(f"//{host_value}")
+        if (
+            not parsed.hostname
+            or parsed.username
+            or parsed.password
+            or parsed.path
+            or parsed.query
+            or parsed.fragment
+        ):
+            return None
+        hostname = parsed.hostname.rstrip(".").casefold()
+        port = parsed.port
+    except ValueError:
+        return None
+
+    default_port = 443 if scheme == "https" else 80
+    return hostname, None if port == default_port else port
+
+
+def _request_uses_https(request: Request) -> bool:
+    forwarded_scheme = _first_forwarded_value(
+        request.headers.get("x-forwarded-proto", "")
+    ).casefold()
+    return request.url.scheme.casefold() == "https" or forwarded_scheme == "https"
+
+
+def _is_same_origin_browser_request(request: Request) -> bool:
+    forwarded_host = _first_forwarded_value(
+        request.headers.get("x-forwarded-host", "")
+    )
+    request_host = forwarded_host or request.headers.get("host", "").strip()
+    forwarded_scheme = _first_forwarded_value(
+        request.headers.get("x-forwarded-proto", "")
+    ).casefold()
+    request_scheme = (
+        forwarded_scheme
+        if forwarded_scheme in {"http", "https"}
+        else request.url.scheme.casefold()
+    )
+    if request_scheme not in {"http", "https"} or not request_host:
+        return False
+
+    expected_host = _normalized_host(request_host, request_scheme)
+    if expected_host is None:
+        return False
     source_values = [
         value for value in (
             request.headers.get("origin"),
@@ -228,13 +275,17 @@ def _is_same_origin_browser_request(request: Request) -> bool:
         return False
 
     for source in source_values:
-        parsed = urlsplit(source)
+        try:
+            parsed = urlsplit(source)
+        except ValueError:
+            return False
+        source_scheme = parsed.scheme.casefold()
+        source_host = _normalized_host(parsed.netloc, source_scheme)
         if (
-            parsed.scheme.casefold() != request_scheme.casefold()
-            or not parsed.hostname
-            or parsed.username
-            or parsed.password
-            or parsed.netloc.casefold() != request_host
+            source_scheme != request_scheme
+            or source_scheme not in {"http", "https"}
+            or source_host is None
+            or source_host != expected_host
         ):
             return False
     return True
@@ -244,13 +295,22 @@ class SecurityAndRateLimitMiddleware(BaseHTTPMiddleware):
         path = request.url.path
         method = request.method.upper()
 
-        if (
-            path in {"/api/chat", "/api/followup", "/api/history"}
+        state_changing_methods = {"POST", "PUT", "PATCH", "DELETE"}
+        same_origin_protected_paths = (
+            path in {
+                "/api/chat",
+                "/api/followup",
+                "/api/history",
+                "/api/notifications",
+            }
             or path.startswith("/api/history/")
-            or (
-                path == "/api/notifications" or path.startswith("/api/notifications/")
-            ) and method in {"POST", "PUT", "PATCH", "DELETE"}
-        ) and not _is_same_origin_browser_request(request):
+            or path.startswith("/api/notifications/")
+        )
+        if (
+            method in state_changing_methods
+            and same_origin_protected_paths
+            and not _is_same_origin_browser_request(request)
+        ):
             return JSONResponse(
                 status_code=status.HTTP_403_FORBIDDEN,
                 content={
@@ -539,6 +599,17 @@ task_manager = AsyncTaskManager()
 # ==============================================================================
 
 async def render_keep_alive_loop():
+    disable_setting = os.getenv("DISABLE_KEEP_ALIVE", "").strip().casefold()
+    if disable_setting in {"1", "true", "yes", "on"}:
+        print("[KEEP-ALIVE] Đã tắt theo DISABLE_KEEP_ALIVE.")
+        return
+    if disable_setting not in {"0", "false", "no", "off"} and (
+        os.getenv("RAILWAY_ENVIRONMENT", "").strip()
+        or os.getenv("RAILWAY_PROJECT_ID", "").strip()
+    ):
+        print("[KEEP-ALIVE] Đã tắt tự động trên Railway.")
+        return
+
     await asyncio.sleep(30)
     raw_url = os.getenv("RENDER_EXTERNAL_URL", "https://factaishield-api.onrender.com").strip().rstrip('/')
     ping_endpoint = f"{raw_url}/api/ping"
@@ -726,7 +797,12 @@ def require_owned_task(task_id: str, user: Optional[dict], db: Session) -> dict:
 # ==============================================================================
 
 @app.post("/api/auth/register")
-def api_register(req: schemas.RegisterRequest, response: Response, db: Session = Depends(database.get_db)):
+def api_register(
+    req: schemas.RegisterRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(database.get_db)
+):
     try:
         success, msg, user_data = auth.register_user(
             db=db,
@@ -747,6 +823,7 @@ def api_register(req: schemas.RegisterRequest, response: Response, db: Session =
             value=token,
             httponly=True,
             max_age=86400 * 30,
+            secure=_request_uses_https(request),
             samesite="lax"
         )
         return {"status": "success", "message": msg, "token": token, "user": user_data}
@@ -789,10 +866,7 @@ def api_login(
             value=token,
             httponly=True,
             max_age=None if user_data.get("is_admin") else 86400 * 30,
-            secure=(
-                request.url.scheme == "https"
-                or request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower() == "https"
-            ),
+            secure=_request_uses_https(request),
             samesite="lax"
         )
         return {"status": "success", "message": msg, "token": token, "user": user_data}
@@ -2172,6 +2246,43 @@ def truncate_words(text: str, max_words: int) -> str:
         return " ".join(words[:max_words]) + f"\n\n[HỆ THỐNG]: Đã cắt bớt nội dung vượt quá giới hạn {max_words} từ."
     return text
 
+
+def _persist_chat_status(
+    report_id: str,
+    status_value: str,
+    response_text: str,
+    sources: Optional[list] = None,
+    error_message: str = "",
+) -> None:
+    try:
+        with database.SessionLocal() as bg_session:
+            if status_value == config.TASK_STATUS_STOPPED:
+                core.mark_status_stopped(
+                    bg_session, report_id, partial_text=response_text
+                )
+            elif status_value == config.TASK_STATUS_CANCELLED:
+                core.mark_status_cancelled(
+                    bg_session, report_id, partial_text=response_text
+                )
+            else:
+                core.update_fact_check_final(
+                    db=bg_session,
+                    report_id=report_id,
+                    status=status_value,
+                    response_text=response_text,
+                    sources=sources or [],
+                    search_queries=[],
+                    error_message=error_message,
+                )
+    except Exception:
+        logger.exception(
+            "[CHAT STREAM] Failed to persist report %s with status %s",
+            report_id,
+            status_value,
+        )
+        raise
+
+
 # ==============================================================================
 # 17. CHAT ENDPOINT (MAIN AI FACT-CHECK)
 #     [VẤN ĐỀ 4] SEMAPHORE LUÔN ĐƯỢC RELEASE + ĐỒNG BỘ TRẠNG THÁI STOPPED/ERROR
@@ -2466,14 +2577,16 @@ async def chat_endpoint(
                 if final_status == config.TASK_STATUS_STOPPED:
                     # [VẤN ĐỀ 4] Đã dừng bởi người dùng
                     await task_manager.stop_task(final_report_id, partial_text=complete_response)
-                    with database.SessionLocal() as bg_session:
-                        core.mark_status_stopped(bg_session, final_report_id, partial_text=complete_response)
+                    _persist_chat_status(
+                        final_report_id, config.TASK_STATUS_STOPPED, complete_response
+                    )
                     yield f"\n\n{config.STOPPED_BY_USER_MSG}"
                     final_status_set = True
                 elif final_status == config.TASK_STATUS_CANCELLED:
                     # [VẤN ĐỀ 4] Bị hủy do mất kết nối
-                    with database.SessionLocal() as bg_session:
-                        core.mark_status_cancelled(bg_session, final_report_id, partial_text=complete_response)
+                    _persist_chat_status(
+                        final_report_id, config.TASK_STATUS_CANCELLED, complete_response
+                    )
                     final_status_set = True
                 else:
                     if not complete_response.strip():
@@ -2499,15 +2612,12 @@ async def chat_endpoint(
                     # Hoàn tất thành công
                     await task_manager.complete_task(final_report_id, complete_response)
 
-                    with database.SessionLocal() as bg_session:
-                        core.update_fact_check_final(
-                            db=bg_session,
-                            report_id=final_report_id,
-                            status=config.TASK_STATUS_COMPLETED,
-                            response_text=complete_response,
-                            sources=source_collector,
-                            search_queries=[]
-                        )
+                    _persist_chat_status(
+                        final_report_id,
+                        config.TASK_STATUS_COMPLETED,
+                        complete_response,
+                        sources=source_collector,
+                    )
                     final_status_set = True
 
             except asyncio.CancelledError:
@@ -2516,28 +2626,30 @@ async def chat_endpoint(
                 partial = "".join(full_text_buffer)
                 task_state = task_manager.get_task_status(final_report_id)
                 if task_state and task_state.get("status") == config.TASK_STATUS_STOPPED:
-                    with database.SessionLocal() as bg_session:
-                        core.mark_status_stopped(bg_session, final_report_id, partial_text=partial)
+                    _persist_chat_status(
+                        final_report_id, config.TASK_STATUS_STOPPED, partial
+                    )
                 else:
                     await task_manager.cancel_task(final_report_id)
-                    with database.SessionLocal() as bg_session:
-                        core.mark_status_cancelled(bg_session, final_report_id, partial_text=partial)
+                    _persist_chat_status(
+                        final_report_id, config.TASK_STATUS_CANCELLED, partial
+                    )
                 final_status_set = True
                 raise
 
             except Exception as ex:
+                logger.exception(
+                    "[CHAT STREAM] Failed while generating or persisting report %s",
+                    final_report_id,
+                )
                 friendly_err = core.format_friendly_ai_error(ex)
                 await task_manager.fail_task(final_report_id, friendly_err)
-                with database.SessionLocal() as bg_session:
-                    core.update_fact_check_final(
-                        db=bg_session,
-                        report_id=final_report_id,
-                        status=config.TASK_STATUS_ERROR,
-                        response_text="".join(full_text_buffer),
-                        sources=[],
-                        search_queries=[],
-                        error_message=friendly_err
-                    )
+                _persist_chat_status(
+                    final_report_id,
+                    config.TASK_STATUS_ERROR,
+                    "".join(full_text_buffer),
+                    error_message=friendly_err,
+                )
                 final_status_set = True
                 yield f"\n\n> ⚠️ **THÔNG BÁO TỪ FACTAI SHIELD:**\n> {friendly_err}\n"
 
@@ -2546,12 +2658,15 @@ async def chat_endpoint(
                 if not final_status_set:
                     task_state = task_manager.get_task_status(final_report_id)
                     partial = "".join(full_text_buffer)
-                    with database.SessionLocal() as bg_session:
-                        if task_state and task_state.get("status") == config.TASK_STATUS_STOPPED:
-                            core.mark_status_stopped(bg_session, final_report_id, partial_text=partial)
-                        else:
-                            await task_manager.cancel_task(final_report_id)
-                            core.mark_status_cancelled(bg_session, final_report_id, partial_text=partial)
+                    if task_state and task_state.get("status") == config.TASK_STATUS_STOPPED:
+                        _persist_chat_status(
+                            final_report_id, config.TASK_STATUS_STOPPED, partial
+                        )
+                    else:
+                        await task_manager.cancel_task(final_report_id)
+                        _persist_chat_status(
+                            final_report_id, config.TASK_STATUS_CANCELLED, partial
+                        )
                 try:
                     if ai_generator is not None:
                         await ai_generator.aclose()

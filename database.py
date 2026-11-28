@@ -14,6 +14,11 @@ from sqlalchemy.pool import NullPool
 TURSO_URL = (os.getenv("TURSO_DATABASE_URL") or "").strip().strip("\"'")
 TURSO_AUTH_TOKEN = (os.getenv("TURSO_AUTH_TOKEN") or "").strip().strip("\"'")
 
+if bool(TURSO_URL) != bool(TURSO_AUTH_TOKEN):
+    raise RuntimeError(
+        "TURSO_DATABASE_URL and TURSO_AUTH_TOKEN must both be configured."
+    )
+
 if TURSO_URL and TURSO_AUTH_TOKEN:
     clean_host = (
         TURSO_URL.replace("sqlite+libsql://", "")
@@ -76,6 +81,13 @@ def init_db() -> None:
     """
     import models  # noqa: F401
 
+    target = "Turso Cloud DB (sqlite+libsql)" if TURSO_URL else "local SQLite"
+    print(f"[CƠ SỞ DỮ LIỆU] Đang khởi tạo kết nối tới {target}.")
+    with engine.connect() as conn:
+        connection_check = conn.exec_driver_sql("SELECT 1").scalar_one()
+        if connection_check != 1:
+            raise RuntimeError("Database connectivity check (SELECT 1) failed.")
+
     if not (TURSO_URL and TURSO_AUTH_TOKEN):
         with engine.connect() as conn:
             conn.exec_driver_sql("PRAGMA foreign_keys = ON;")
@@ -124,19 +136,40 @@ def init_db() -> None:
         if "forum_posts" in existing_tables:
             forum_columns = [col["name"] for col in inspector.get_columns("forum_posts")]
             with engine.connect() as conn:
+                if "url_titles" not in forum_columns:
+                    conn.exec_driver_sql(
+                        "ALTER TABLE forum_posts ADD COLUMN url_titles TEXT DEFAULT '[]' NOT NULL;"
+                    )
+                    print("[MIGRATION] Đã tự động thêm cột 'url_titles' vào bảng forum_posts.")
                 if "verification_hash" not in forum_columns:
                     conn.exec_driver_sql("ALTER TABLE forum_posts ADD COLUMN verification_hash VARCHAR(64);")
-                    conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS idx_forum_verification_hash ON forum_posts (verification_hash);")
-                    print("[MIGRATION] Đã tự động thêm cột 'verification_hash' và Index vào bảng forum_posts.")
+                    print("[MIGRATION] Đã tự động thêm cột 'verification_hash' vào bảng forum_posts.")
+                conn.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS idx_forum_verification_hash "
+                    "ON forum_posts (verification_hash);"
+                )
                 conn.commit()
 
         if "audit_histories" in existing_tables:
             audit_columns = [col["name"] for col in inspector.get_columns("audit_histories")]
             with engine.connect() as conn:
+                if "session_title" not in audit_columns:
+                    conn.exec_driver_sql(
+                        "ALTER TABLE audit_histories ADD COLUMN session_title TEXT DEFAULT '' NOT NULL;"
+                    )
+                    print("[MIGRATION] Đã tự động thêm cột 'session_title' vào bảng audit_histories.")
+                if "url_titles" not in audit_columns:
+                    conn.exec_driver_sql(
+                        "ALTER TABLE audit_histories ADD COLUMN url_titles TEXT DEFAULT '[]' NOT NULL;"
+                    )
+                    print("[MIGRATION] Đã tự động thêm cột 'url_titles' vào bảng audit_histories.")
                 if "verification_hash" not in audit_columns:
                     conn.exec_driver_sql("ALTER TABLE audit_histories ADD COLUMN verification_hash VARCHAR(64);")
-                    conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS idx_audit_verification_hash ON audit_histories (verification_hash);")
-                    print("[MIGRATION] Đã tự động thêm cột 'verification_hash' và Index vào bảng audit_histories.")
+                    print("[MIGRATION] Đã tự động thêm cột 'verification_hash' vào bảng audit_histories.")
+                conn.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS idx_audit_verification_hash "
+                    "ON audit_histories (verification_hash);"
+                )
                 conn.commit()
 
         if "audit_history" in existing_tables:
@@ -163,6 +196,7 @@ def init_db() -> None:
                     conn.exec_driver_sql(
                         "ALTER TABLE forum_comments ADD COLUMN attachment_url_or_base64 TEXT DEFAULT '[]' NOT NULL;"
                     )
+                    print("[MIGRATION] Đã tự động thêm cột 'attachment_url_or_base64' vào bảng forum_comments.")
 
         if "forum_votes" in existing_tables:
             with engine.begin() as conn:
@@ -182,10 +216,11 @@ def init_db() -> None:
                 )
 
     except Exception as ex:
-        print(f"[CẢNH BÁO AUTO-MIGRATION COLUMNS]: {ex}")
+        print(f"[LỖI AUTO-MIGRATION COLUMNS]: {ex}")
+        raise
 
     if TURSO_URL and TURSO_AUTH_TOKEN:
-        print("[CƠ SỞ DỮ LIỆU] Đã kết nối và kiểm tra bảng thành công trên Turso Cloud DB!")
+        print("[CƠ SỞ DỮ LIỆU] Turso Cloud DB đã qua kiểm tra kết nối và migration.")
     else:
         print("[CƠ SỞ DỮ LIỆU] Đã khởi tạo cấu trúc SQLite ORM (factai_shield.db) chế độ WAL và Auto-Migration hoàn tất.")
 

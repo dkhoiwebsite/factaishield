@@ -245,7 +245,12 @@ class AuditHistory(Base):
             "verdict_meta": {
                 "verdict": normalize_verdict_label(self.verdict_label),
                 "badge": self._get_badge_icon(),
-                "score": int(self.confidence_score) if self.confidence_score is not None and self.confidence_score.is_integer() else self.confidence_score,
+                "score": (
+                    int(self.confidence_score)
+                    if self.confidence_score is not None
+                    and float(self.confidence_score).is_integer()
+                    else self.confidence_score
+                ),
                 "display_score": f"{self.confidence_score}/10" if self.confidence_score is not None else "Chưa chấm điểm"
             }
         }
@@ -375,7 +380,12 @@ class ForumPost(Base):
             "verdict_meta": {
                 "verdict": normalize_verdict_label(self.verdict_label),
                 "badge": self._get_badge_icon(),
-                "score": int(self.confidence_score) if self.confidence_score is not None and self.confidence_score.is_integer() else self.confidence_score,
+                "score": (
+                    int(self.confidence_score)
+                    if self.confidence_score is not None
+                    and float(self.confidence_score).is_integer()
+                    else self.confidence_score
+                ),
                 "display_score": f"{self.confidence_score}/10" if self.confidence_score is not None else ("Thảo luận" if not self.origin_report_id else "Chưa chấm điểm")
             },
             "agree_count": self.agree_count,

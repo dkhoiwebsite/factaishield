@@ -176,6 +176,8 @@ TURSO_AUTH_TOKEN=<database-token>
 
 `FACTAI_VIDEO_KEYFRAMES` được giới hạn trong khoảng 16–32; `DISABLE_KEEP_ALIVE` tự tắt keep-alive trên Railway khi phát hiện `RAILWAY_ENVIRONMENT` hoặc `RAILWAY_PROJECT_ID`; chỉ đặt rõ `DISABLE_KEEP_ALIVE=false` nếu chủ động muốn bật ping. Tạo `FACTAI_SECRET_KEY` ổn định và bảo mật; thay khóa có thể khiến BYOK đã mã hóa không giải mã được. Có thể dùng `FACTAI_DB_PATH` cho SQLite thay Turso.
 
+Dockerfile lấy cổng từ `PORT` do Railway cấp, bật `--proxy-headers --forwarded-allow-ips="*"` và chạy một worker để giữ trạng thái task/semaphore in-memory nhất quán. Startup kiểm tra `SELECT 1` và dừng nếu kết nối hoặc auto-migration thất bại; không bỏ qua lỗi schema.
+
 ## 6. Giới hạn, đánh giá và hướng phát triển
 
 - STT và acoustic profile phụ thuộc chất lượng audio, bộ nhận dạng và môi trường chạy. Keyframe chỉ lấy mẫu 16–32 thời điểm; sự kiện ngắn giữa các mẫu có thể bị bỏ lỡ, và kết quả không phải giám định pháp lý.

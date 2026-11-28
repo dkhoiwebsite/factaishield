@@ -14,8 +14,7 @@ beautifulsoup4>=4.12,<5
 
 # Database & Security (SQLite / Turso + Fernet + .env)
 SQLAlchemy>=2,<3
-sqlalchemy-libsql>=0.1.0,<1
-libsql-client>=0.3.0,<1
+sqlalchemy-libsql>=0.2.0,<1
 python-dotenv>=1,<2
 cryptography>=42,<51
 pydantic>=2.7,<3

@@ -2178,10 +2178,13 @@ async function refreshSessionReportFromHistory(sessionId, reportId, expectedGene
 
     try {
         const res = await fetch(`${window.location.origin}/api/history/${encodeURIComponent(reportId)}`, {
-            headers: { 'ngrok-skip-browser-warning': 'true', 'Cache-Control': 'no-cache' }
+            headers: { 'ngrok-skip-browser-warning': 'true', 'Cache-Control': 'no-cache' },
+            credentials: 'include'
         });
         if (!res.ok) {
-            if (res.status !== 404) console.warn(`[SESSION HISTORY SYNC] Request failed: ${res.status}`);
+            const errorData = await res.json().catch(() => ({}));
+            const message = errorData.detail || errorData.message || `HTTP ${res.status}`;
+            if (res.status !== 404) console.warn(`[SESSION HISTORY SYNC] Request failed: ${message}`);
             return;
         }
 
@@ -3819,17 +3822,21 @@ function proceedForceSend() {
 async function openReportById(reportId) {
     try {
         const res = await fetch(`${window.location.origin}/api/history/${encodeURIComponent(reportId)}`, {
-            headers: { 'ngrok-skip-browser-warning': 'true', 'Cache-Control': 'no-cache' }
+            headers: { 'ngrok-skip-browser-warning': 'true', 'Cache-Control': 'no-cache' },
+            credentials: 'include'
         });
-        if (res.ok) {
-            const item = await res.json();
-            isForumModalDetail = false;
-            openReportDetailModalWithItem(item);
-        } else {
-            showToast("Không tìm thấy dữ liệu bài báo cáo!", "fa-solid fa-circle-exclamation");
+        if (!res.ok) {
+            const errorData = await res.json().catch(() => ({}));
+            throw new Error(
+                errorData.detail || errorData.message ||
+                `Không thể tải báo cáo (HTTP ${res.status}).`
+            );
         }
-    } catch(e) {
-        showToast("Lỗi kết nối khi tải báo cáo!", "fa-solid fa-circle-exclamation");
+        const item = await res.json();
+        isForumModalDetail = false;
+        await openReportDetailModalWithItem(item);
+    } catch (error) {
+        showToast(error.message || "Lỗi kết nối khi tải báo cáo!", "fa-solid fa-circle-exclamation");
     }
 }
 
@@ -5052,6 +5059,7 @@ async function syncOpenReportDetail(generation = reportDetailSyncGeneration) {
             {
                 headers: { 'ngrok-skip-browser-warning': 'true', 'Cache-Control': 'no-cache' },
                 cache: 'no-store',
+                credentials: 'include',
                 signal: controller.signal
             }
         );
@@ -6391,6 +6399,7 @@ async function fetchHistoryData(forceRefresh = false) {
     try {
         const res = await fetch(`${window.location.origin}/api/history`, {
             headers: { 'ngrok-skip-browser-warning': 'true' },
+            credentials: 'include',
             cache: 'no-store'
         });
         if (!res.ok) {
@@ -6408,6 +6417,16 @@ async function fetchHistoryData(forceRefresh = false) {
         console.error('[HISTORY] Could not refresh history:', error);
         if (document.getElementById('historyModal')?.style.display === 'flex') {
             showToast(error.message || "Không thể tải lịch sử mới nhất.", "fa-solid fa-triangle-exclamation");
+            if (!cachedHistoryData.length) {
+                const container = document.getElementById('historyListContainer');
+                if (container) {
+                    container.innerHTML = `
+                        <div style="text-align:center; color:var(--text-secondary); padding:36px;">
+                            <i class="fa-solid fa-triangle-exclamation" style="font-size:1.8rem; margin-bottom:10px; display:block; color:#f59e0b;"></i>
+                            ${escapeHtml(error.message || "Không thể tải lịch sử. Vui lòng thử lại.")}
+                        </div>`;
+                }
+            }
         }
     }
     return cachedHistoryData;
@@ -6502,6 +6521,7 @@ function performClientSearchHistory(rawKw) {
         `${window.location.origin}/api/history/search?keyword=${encodeURIComponent(keyword)}`,
         {
             headers: { 'ngrok-skip-browser-warning': 'true' },
+            credentials: 'include',
             cache: 'no-store',
             signal: controller.signal,
         }
@@ -6753,6 +6773,7 @@ async function deleteHistoryCard(reportId, event) {
         const response = await fetch(`${window.location.origin}/api/history/${encodeURIComponent(reportId)}`, {
             method: 'DELETE',
             headers: { 'ngrok-skip-browser-warning': 'true' },
+            credentials: 'include',
             cache: 'no-store'
         });
         if (!response.ok) {
@@ -6858,7 +6879,8 @@ async function toggleShareToForum(reportId, event) {
     try {
         const res = await fetch(`${window.location.origin}/api/history/${encodeURIComponent(reportId)}/share`, {
             method: 'POST',
-            headers: { 'ngrok-skip-browser-warning': 'true' }
+            headers: { 'ngrok-skip-browser-warning': 'true' },
+            credentials: 'include'
         });
         const data = await res.json();
 
@@ -6915,7 +6937,8 @@ async function confirmClearHistoryAndChat() {
         try {
             const res = await fetch(`${window.location.origin}/api/history`, {
                 method: 'DELETE',
-                headers: { 'ngrok-skip-browser-warning': 'true' }
+                headers: { 'ngrok-skip-browser-warning': 'true' },
+                credentials: 'include'
             });
             if (res.ok) {
                 cachedHistoryData = [];
@@ -7508,7 +7531,8 @@ async function openDeepLinkedReport(reportId) {
             showToast("Đã mở bài thẩm định Diễn đàn!", "fa-solid fa-file-shield");
         } else {
             const histRes = await fetch(`${window.location.origin}/api/history/${encodeURIComponent(reportId)}`, {
-                headers: { 'ngrok-skip-browser-warning': 'true', 'Cache-Control': 'no-cache' }
+                headers: { 'ngrok-skip-browser-warning': 'true', 'Cache-Control': 'no-cache' },
+                credentials: 'include'
             });
             if (histRes.ok) {
                 const histItem = await histRes.json();
@@ -7516,7 +7540,12 @@ async function openDeepLinkedReport(reportId) {
                 openReportDetailModalWithItem(histItem);
                 showToast("Đã mở bài thẩm định cá nhân!", "fa-solid fa-file-shield");
             } else {
-                showToast("Không tìm thấy bài viết hoặc bài viết đã bị gỡ.", "fa-solid fa-triangle-exclamation");
+                const errorData = await histRes.json().catch(() => ({}));
+                showToast(
+                    errorData.detail || errorData.message ||
+                    `Không thể tải báo cáo (HTTP ${histRes.status}).`,
+                    "fa-solid fa-triangle-exclamation"
+                );
             }
         }
     } catch (err) {
