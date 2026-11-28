@@ -6,7 +6,7 @@ FactAI Shield hỗ trợ thẩm định tuyên bố và đối chiếu dữ li�
 
 - **Văn bản và URL:** Nhập mệnh đề cần kiểm chứng hoặc dán đường dẫn bài viết.
 - **Hình ảnh:** Tải tệp, chụp bằng camera hoặc dán ảnh từ clipboard khi giao diện hỗ trợ.
-- **Video và âm thanh:** Đính kèm định dạng được giao diện/backend hỗ trợ. Tách âm thanh, nhận dạng lời nói hoặc dấu hiệu âm học có thể phụ thuộc FFmpeg, Faster-Whisper và các thư viện đã cài.
+- **Video và âm thanh:** Đính kèm video hoặc âm thanh WAV/MP3 (giới hạn media 25 MB). Ứng dụng trích 16–32 keyframe có timestamp trải đều toàn video, đồng thời xử lý audio thành transcript và acoustic profile; model Gemma phân tích các dữ liệu đã trích xuất chứ không nghe trực tiếp audio. Lấy mẫu có thể bỏ lỡ sự kiện rất ngắn giữa các frame. Cân nhắc quyền riêng tư trước khi tải dữ liệu lên dịch vụ AI.
 - **Tài liệu:** Có thể gửi một số định dạng tài liệu văn phòng/PDF được backend hỗ trợ; tệp scan không có lớp văn bản có thể không trích xuất được đầy đủ.
 
 ## 2. Cấu hình OpenRouter và Exa
@@ -18,6 +18,8 @@ FactAI Shield hỗ trợ thẩm định tuyên bố và đối chiếu dữ li�
 1. Tạo khóa tại [OpenRouter Settings → Keys](https://openrouter.ai/settings/keys).
 2. Trong tab **Mô Hình & Key**, nhập OpenRouter API Key và chọn model nếu cần.
 3. Bấm **Lưu Cấu Hình**. Lỗi credit/quota hoặc model không khả dụng cần được kiểm tra tại tài khoản OpenRouter.
+
+Model mặc định là `google/gemma-4-26b-a4b-it`. Có thể nhập model tương thích OpenRouter khác tại trường **Mô Hình Dự Toán** nếu cần.
 
 ### Exa Agent — xác minh nguồn
 
@@ -38,7 +40,7 @@ FactAI Shield hỗ trợ thẩm định tuyên bố và đối chiếu dữ li�
 
 ### Giới Hạn & Quota
 
-Tab này chứa giới hạn xử lý prompt, tệp, URL và cấu hình liên quan âm thanh. Chỉ điều chỉnh khi hiểu ảnh hưởng đến dung lượng và thời gian xử lý.
+Tab này chứa giới hạn xử lý prompt, tệp và URL.
 
 ## 3. Bắt đầu kiểm duyệt trong Workspace
 
@@ -82,7 +84,7 @@ Mở **Hướng dẫn sử dụng** → **Bắt đầu hướng dẫn**. Tour đ
 ## 7. An toàn và giới hạn
 
 - Không chia sẻ API key hoặc mật khẩu; thu hồi và tạo khóa mới nếu nghi bị lộ.
-- Không xem điểm âm học, dấu hiệu thị giác, nhãn AI hoặc mã SHA-256 là kết luận độc lập.
+- Không xem nhận xét của mô hình về media hoặc mã SHA-256 là kết luận độc lập.
 - Hash chỉ cho biết dữ liệu báo cáo có khớp với dấu vết đã lưu hay không; không chứng minh nội dung báo cáo đúng.
 - Nguồn có thể thay đổi, bị gỡ hoặc thiếu ngữ cảnh. Hãy mở đường dẫn gốc và kiểm tra độc lập.
-- Tệp đa phương thức có thể chứa dữ liệu cá nhân; chỉ tải lên nội dung bạn có quyền xử lý.
+- Audio/video được gửi tới dịch vụ bên ngoài qua OpenRouter; chỉ tải lên nội dung bạn có quyền xử lý và tránh dữ liệu cá nhân/nhạy cảm.

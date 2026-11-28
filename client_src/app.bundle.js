@@ -12,16 +12,21 @@ let attachedFiles = [];
 let attachedUrls = [];
 window.__pastedImages = window.__pastedImages || [];
 let videoStream = null;
-let currentLimits = { max_prompt_words: 3500, max_files: 5, max_url_words: 3500, max_audio_words: 3500 };
+let currentLimits = { max_prompt_words: 3500, max_files: 5, max_url_words: 3500 };
 let cachedHistoryData = [];
 let cachedForumData = [];
 const deletedHistoryIds = new Set();
 const deletedForumPostIds = new Set();
 const deletedForumCommentIds = new Set();
 let historyFetchSequence = 0;
+let historySearchSequence = 0;
+let historySearchController = null;
+let historySearchQuery = "";
 let forumFetchSequence = 0;
 let adminReportsFetchSequence = 0;
 let pendingDedupMatch = null;
+const urlPreviewCache = new Map();
+const urlPreviewRequests = new Map();
 
 // Diễn đàn - đính kèm
 let directForumFiles = [];
@@ -277,8 +282,7 @@ function startTaskStatusPolling(reportId, session, requestGeneration) {
         !stopped &&
         session.isGenerating &&
         session.requestGeneration === requestGeneration &&
-        !session.historySnapshotRendered &&
-        !session.streamBuffer;
+        !session.historySnapshotRendered;
 
     const poll = async () => {
         if (!canContinue()) return;
@@ -296,6 +300,45 @@ function startTaskStatusPolling(reportId, session, requestGeneration) {
             if (response.ok) {
                 pollErrorLogged = false;
                 const task = await response.json();
+                if (canContinue() && task.url_titles_ready && Array.isArray(task.url_titles)) {
+                    const titleSignature = JSON.stringify(task.url_titles);
+                    if (session.urlTitlesSignature !== titleSignature) {
+                        session.urlTitlesSignature = titleSignature;
+                        const payload = activeTaskPayloads[reportId];
+                        if (payload) payload.url_titles = task.url_titles;
+                        const historyItem = cachedHistoryData.find(
+                            item => String(item.id) === String(reportId)
+                        );
+                        if (historyItem) historyItem.url_titles = task.url_titles;
+                        task.url_titles.forEach(item => {
+                            if (!item?.url || !item?.title) return;
+                            urlPreviewCache.set(cleanCanonicalUrl(item.url), {
+                                title: item.title,
+                                expiresAt: Date.now() + 3600000,
+                            });
+                            refreshUrlPreviewCards(item.url);
+                        });
+                        persistHistoryCache();
+                        if (document.getElementById('historyModal')?.style.display === 'flex') {
+                            performClientSearchHistory(
+                                document.getElementById('historySearchInput')?.value.trim() || ""
+                            );
+                        }
+                    }
+                }
+                if (canContinue() && task.session_title && task.session_title !== session.title) {
+                    session.title = task.session_title;
+                    renderChatSessionsTabs();
+                    const historyItem = cachedHistoryData.find(item => String(item.id) === String(reportId));
+                    if (historyItem) {
+                        historyItem.session_title = task.session_title;
+                        if (document.getElementById('historyModal')?.style.display === 'flex') {
+                            performClientSearchHistory(
+                                document.getElementById('historySearchInput')?.value.trim() || ""
+                            );
+                        }
+                    }
+                }
                 if (canContinue() && (task.status === 'QUEUED' || task.status === 'PROCESSING')) {
                     session.taskStatus = task.status;
                     if (!session.streamBuffer && activeSessionId === session.id) {
@@ -871,7 +914,7 @@ function initAllTypewriterPlaceholders() {
     const defaultPrompts = [
         "Nhập câu hỏi, dán link hoặc tệp tin để kiểm duyệt với Exa Agent...",
         "Dán ảnh chụp màn hình văn bản hoặc tài liệu để tự động trích xuất OCR...",
-        "Tải tệp video để phân tách keyframes + bản gỡ băng lời thoại có timestamp...",
+        "Tải tệp video để mô hình xem trực tiếp cả hình ảnh và âm thanh...",
         "Tải tệp âm thanh cuộc gọi để giám định giọng nói AI (Acoustic Forensics)...",
         "Đối soát các số liệu thống kê qua nguồn báo chí chính thống..."
     ];
@@ -881,7 +924,7 @@ function initAllTypewriterPlaceholders() {
         "Ví dụ: Nvidia lên kế hoạch sản xuất rtx spark...",
         "Ví dụ: Intel không thể sản xuất dGPU cho gaming...",
         "Dán đường link Facebook, YouTube, TikTok hoặc báo điện tử nghi vấn...",
-        "Tải lên tệp video để phân tích cross-modal keyframes + audio..."
+        "Tải lên video để mô hình đa phương thức phân tích trực tiếp..."
     ];
 
     const searchPrompts = [
@@ -1828,16 +1871,10 @@ async function loadConfig() {
             document.getElementById('cfgMaxPromptWords').value = data.max_prompt_words || 3500;
             document.getElementById('cfgMaxFiles').value = data.max_files || 5;
             document.getElementById('cfgMaxUrlWords').value = data.max_url_words || 3500;
-            const audioWordsEl = document.getElementById('cfgMaxAudioWords');
-            if (audioWordsEl) audioWordsEl.value = data.max_audio_words || 3500;
-            const audioLangEl = document.getElementById('cfgAudioLanguage');
-            if (audioLangEl) audioLangEl.value = data.audio_transcription_language || 'vi-VN';
-
             currentLimits = {
                 max_prompt_words: data.max_prompt_words || 3500,
                 max_files: data.max_files || 5,
-                max_url_words: data.max_url_words || 3500,
-                max_audio_words: data.max_audio_words || 3500
+                max_url_words: data.max_url_words || 3500
             };
             syncModelLabels(model);
         }
@@ -1866,9 +1903,6 @@ async function saveSettings() {
     const max_prompt_words = parseInt(document.getElementById('cfgMaxPromptWords').value) || 3500;
     const max_files = parseInt(document.getElementById('cfgMaxFiles').value) || 5;
     const max_url_words = parseInt(document.getElementById('cfgMaxUrlWords').value) || 3500;
-    const max_audio_words = parseInt(document.getElementById('cfgMaxAudioWords')?.value || 3500) || 3500;
-    const audio_transcription_language = document.getElementById('cfgAudioLanguage')?.value || 'vi-VN';
-
     if (!api_key) {
         alert("Vui lòng nhập OpenRouter API Key.");
         return;
@@ -1888,7 +1922,6 @@ async function saveSettings() {
         switchTab('tab-exa-search', document.getElementById('tabBtnExaSearch'));
         return;
     }
-
     await handleAsyncButton(saveBtn, "Đang lưu...", async () => {
         try {
             const res = await fetch(`${window.location.origin}/api/config`, {
@@ -1898,13 +1931,12 @@ async function saveSettings() {
                     model, api_key, exa_api_key, exa_agent_effort,
                     exa_agent_timeout_seconds, exa_agent_max_cost_dollars,
                     exa_max_results, exa_include_domains, exa_exclude_domains,
-                    system_prompt, max_prompt_words, max_files, max_url_words,
-                    max_audio_words, audio_transcription_language
+                    system_prompt, max_prompt_words, max_files, max_url_words
                 })
             });
             const data = await res.json();
             if (res.ok) {
-                currentLimits = { max_prompt_words, max_files, max_url_words, max_audio_words };
+                currentLimits = { max_prompt_words, max_files, max_url_words };
                 syncModelLabels(model);
                 closeSettings();
                 showToast("Đã lưu cấu hình và mã hóa 2 chiều API Key an toàn!", "fa-solid fa-shield-halved");
@@ -1985,12 +2017,63 @@ function triggerGuardedSettings() {
 /* ==============================================================================
    16. MULTI-SESSION ENGINE
    ============================================================================== */
-function generateSessionTitle(promptText) {
-    if (!promptText || !promptText.trim()) return "Phiên kiểm duyệt mới";
-    const clean = cleanHistoryQueryText(promptText);
+function buildFastSessionTitle(promptText, urls = [], files = [], urlTitles = []) {
+    const rawPrompt = String(promptText || "");
+    const urlList = [...(Array.isArray(urls) ? urls : []), ...(rawPrompt.match(/https?:\/\/[^\s<>\"']+/gi) || [])];
+    let clean = rawPrompt.replace(/https?:\/\/[^\s<>\"']+/gi, " ");
+    clean = clean.replace(
+        /^\s*(?:(?:hãy\s+)?(?:kiểm tra|kiểm duyệt|xác minh|kiểm chứng|thẩm định)(?:\s+giúp\s+(?:tôi|mình))?(?:\s+(?:thông tin|nội dung|điều này))?|cho\s+hỏi|đây\s+có\s+phải\s+là)\s*[:,-]?\s*/i,
+        ""
+    );
+    clean = clean.replace(/(?:[a-z]:)?[\\/](?:[^\\/\s]+[\\/])*[^\\/\s]+/gi, " ");
+    clean = clean.replace(/\s+/g, " ").trim();
+    clean = (clean.match(/^[^.!?]+(?:[.!?]|$)/) || [""])[0].replace(/[.!?]+$/, "").trim();
+    if (!clean && urlList.length) {
+        const url = String(urlList[0] || "");
+        const pageTitle = String(getUrlTitle(url, urlTitles) || "").split(" — ")[0].trim();
+        let publisher = "";
+        try {
+            const hostname = new URL(url).hostname.replace(/^www\./i, "").split(".")[0].toLowerCase();
+            const knownPublishers = {
+                vnexpress: "VnExpress",
+                dantri: "Dân Trí",
+                tuoitre: "Tuổi Trẻ",
+                thanhnien: "Thanh Niên"
+            };
+            publisher = knownPublishers[hostname] || hostname.replace(/[-_]+/g, " ").replace(/\b\w/g, char => char.toUpperCase());
+        } catch { }
+        clean = pageTitle ? `${publisher}: ${pageTitle}` : publisher;
+    }
+
+    const fileList = Array.isArray(files) ? files : [];
+    if (!clean && fileList.length) {
+        const file = fileList[0] || {};
+        const filename = String(file.name || file.filename || "").replace(/^\d{8,}[_-]+/, "").replace(/[\\/]/g, " ").trim();
+        const extension = filename.split(".").pop().toLowerCase();
+        const mime = String(file.type || "").toLowerCase();
+        const kind = mime.startsWith("video/") || ["mp4", "webm", "mov", "avi", "mkv", "flv", "wmv"].includes(extension)
+            ? "Video"
+            : mime.startsWith("audio/") || ["mp3", "wav", "ogg", "m4a", "aac", "flac", "opus", "wma"].includes(extension)
+                ? "Âm thanh"
+                : mime.startsWith("image/") || ["jpg", "jpeg", "png", "webp", "gif", "bmp"].includes(extension)
+                    ? "Hình ảnh"
+                    : "Tài liệu";
+        clean = `${kind}${filename ? `: ${filename}` : ""}`;
+    }
+    clean = clean || "Kiểm chứng thông tin";
     const words = clean.split(/\s+/).filter(Boolean);
-    if (words.length <= 6) return words.join(" ");
-    return words.slice(0, 6).join(" ") + "...";
+    if (words.length > 12) clean = `${words.slice(0, 12).join(" ")}...`;
+    clean = clean.replace(/https?:\/\/\S+/gi, "").replace(/(?:[a-z]:)?[\\/][^\s]+/gi, "").trim();
+    if (clean.length > 55) {
+        const trimmed = clean.slice(0, 52).replace(/\s+\S*$/, "").trim();
+        clean = `${trimmed || clean.slice(0, 52)}...`;
+    }
+    clean = clean ? clean.charAt(0).toLocaleUpperCase("vi-VN") + clean.slice(1) : "";
+    return clean || "Kiểm chứng thông tin";
+}
+
+function generateSessionTitle(promptText, urls = [], files = [], urlTitles = []) {
+    return buildFastSessionTitle(promptText, urls, files, urlTitles);
 }
 
 function createNewChatSession(autoSwitch = true, customTitle = null) {
@@ -2048,7 +2131,10 @@ function switchChatSession(targetSessionId) {
             if (activeBubble) {
                 const contentToRender = targetSession.streamBuffer || targetSession.fullMarkdownText;
                 activeBubble.innerHTML = contentToRender
-                    ? formatSearchSources(contentToRender) + '<span class="typing-cursor"></span>'
+                    ? formatSearchSources(
+                        contentToRender,
+                        getCachedReportSources(targetSession.reportId)
+                    ) + '<span class="typing-cursor"></span>'
                     : renderSessionWaitingState(targetSession);
                 targetSession.messagesHtml = messagesBox.innerHTML;
             }
@@ -2113,6 +2199,10 @@ async function refreshSessionReportFromHistory(sessionId, reportId, expectedGene
 
         session.fullMarkdownText = item.full_report || item.ai_analysis || content;
         session.streamBuffer = session.fullMarkdownText;
+        if (item.session_title) {
+            session.title = item.session_title;
+            renderChatSessionsTabs();
+        }
         session.status = historyStatus;
         session.isGenerating = false;
         session.historySnapshotRendered = true;
@@ -2128,11 +2218,12 @@ async function refreshSessionReportFromHistory(sessionId, reportId, expectedGene
             userText.innerHTML = renderUserPromptWithPills(
                 item.raw_prompt || item.query || item.query_input || "",
                 item.urls || payload?.urls || [],
-                item.sources_verified || []
+                item.sources_verified || [],
+                item.url_titles || []
             );
         }
         const contentWithSources = appendVerifiedSourcesMarkdown(fullContent, item.sources_verified);
-        const reportHtml = formatSearchSources(contentWithSources);
+        const reportHtml = formatSearchSources(contentWithSources, item.sources_verified);
         let bubbleHtml = reportHtml;
         if (historyStatus === "COMPLETED" || historyStatus === "SUCCESS") {
             bubbleHtml += renderFeedbackBarHTML(
@@ -2382,7 +2473,102 @@ function findSourceTitleForUrl(url, sources = []) {
         : "";
 }
 
-function _buildUserLinkCardHTML(url, sourceTitle = "") {
+function buildUrlSlugTitle(url) {
+    try {
+        const parsed = new URL(url);
+        const domain = parsed.hostname.replace(/^www\./i, "");
+        let slug = decodeURIComponent(parsed.pathname.split("/").filter(Boolean).pop() || "");
+        slug = slug.replace(/\.[a-z0-9]{1,8}$/i, "").replace(/[-_]+/g, " ");
+        slug = slug.replace(/\b\d{4,}\b/g, "").replace(/\s+/g, " ").trim();
+        if (!slug) slug = "Trang chủ";
+        slug = slug.charAt(0).toLocaleUpperCase("vi-VN") + slug.slice(1);
+        return `${slug} — ${domain}`;
+    } catch {
+        return "Trang web";
+    }
+}
+
+function getUrlTitle(url, urlTitles = []) {
+    const canonicalUrl = cleanCanonicalUrl(url);
+    const cached = urlPreviewCache.get(canonicalUrl);
+    if (cached?.title && cached.expiresAt > Date.now()) return cached.title;
+    if (cached) urlPreviewCache.delete(canonicalUrl);
+    const matchingTitle = (Array.isArray(urlTitles) ? urlTitles : []).find(item =>
+        item && typeof item === "object" &&
+        cleanCanonicalUrl(item.url || "") === canonicalUrl
+    );
+    return String(matchingTitle?.title || buildUrlSlugTitle(url)).trim();
+}
+
+function getUrlTitlesForUrls(urls, existingTitles = []) {
+    return (Array.isArray(urls) ? urls : []).map(url => ({
+        url,
+        title: getUrlTitle(url, existingTitles),
+    }));
+}
+
+function refreshUrlPreviewCards(url) {
+    const canonicalUrl = cleanCanonicalUrl(url);
+    const title = getUrlTitle(url);
+    document.querySelectorAll(".user-link-card[data-url-key]").forEach(card => {
+        if (card.getAttribute("data-url-key") !== canonicalUrl) return;
+        const replacement = document.createElement("template");
+        replacement.innerHTML = _buildUserLinkCardHTML(url, title).trim();
+        if (replacement.content.firstElementChild) {
+            card.replaceWith(replacement.content.firstElementChild);
+        }
+    });
+    cachedHistoryData.forEach(item => {
+        const urls = Array.isArray(item.urls) ? item.urls : [];
+        if (!urls.some(itemUrl => cleanCanonicalUrl(itemUrl) === canonicalUrl)) return;
+        const titles = Array.isArray(item.url_titles) ? item.url_titles : [];
+        if (!titles.some(itemTitle => cleanCanonicalUrl(itemTitle?.url || "") === canonicalUrl)) {
+            titles.push({ url, title });
+        } else {
+            titles.forEach(itemTitle => {
+                if (cleanCanonicalUrl(itemTitle?.url || "") === canonicalUrl) itemTitle.title = title;
+            });
+        }
+        item.url_titles = titles;
+    });
+    persistHistoryCache();
+}
+
+function requestUrlPreview(url) {
+    const canonicalUrl = cleanCanonicalUrl(url);
+    const cached = urlPreviewCache.get(canonicalUrl);
+    if (!canonicalUrl || (cached && cached.expiresAt > Date.now())) return;
+    if (cached) urlPreviewCache.delete(canonicalUrl);
+    if (urlPreviewRequests.has(canonicalUrl)) return;
+    let parsed;
+    try {
+        parsed = new URL(url);
+    } catch {
+        return;
+    }
+    if (!["http:", "https:"].includes(parsed.protocol)) return;
+    const request = fetch(
+        `${window.location.origin}/api/url-preview?url=${encodeURIComponent(parsed.href)}`,
+        { headers: { "ngrok-skip-browser-warning": "true" }, cache: "no-store" }
+    ).then(async response => {
+        if (!response.ok) {
+            const errorData = await response.json().catch(() => ({}));
+            throw new Error(errorData.detail || `URL preview failed (HTTP ${response.status}).`);
+        }
+        const data = await response.json();
+        const title = String(data.title || "").replace(/\s+/g, " ").trim();
+        if (!title) throw new Error("URL preview returned an empty title.");
+        urlPreviewCache.set(canonicalUrl, { title, expiresAt: Date.now() + 3600000 });
+        refreshUrlPreviewCards(parsed.href);
+    }).catch(error => {
+        console.debug("[URL PREVIEW] Dùng tiêu đề slug:", error.message);
+    }).finally(() => {
+        urlPreviewRequests.delete(canonicalUrl);
+    });
+    urlPreviewRequests.set(canonicalUrl, request);
+}
+
+function _buildUserLinkCardHTML(url, sourceTitle = "", urlTitles = []) {
     if (!url || typeof url !== "string") return "";
     const cleanUrl = url.trim();
     if (!cleanUrl) return "";
@@ -2405,24 +2591,26 @@ function _buildUserLinkCardHTML(url, sourceTitle = "") {
     if (dClass === "OFFICIAL_GOV") {
         badgeClass = "gov-badge";
         badgeIcon = "fa-solid fa-landmark";
-        badgeLabel = "Chính phủ";
+        badgeLabel = `Chính phủ · ${domain}`;
     } else if (dClass === "OFFICIAL_MEDIA") {
         badgeClass = "media-badge";
         badgeIcon = "fa-solid fa-newspaper";
-        badgeLabel = "Báo chí";
+        badgeLabel = `Báo chí · ${domain}`;
     } else if (dClass === "SOCIAL_MEDIA") {
         badgeClass = "social-badge";
         badgeIcon = "fa-solid fa-share-nodes";
-        badgeLabel = "MXH";
+        badgeLabel = `MXH · ${domain}`;
+    } else {
+        badgeLabel = `Web · ${domain}`;
     }
 
-    const titleText = sourceTitle || domain;
+    const titleText = sourceTitle || getUrlTitle(cleanUrl, urlTitles);
 
     return `
-        <a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="user-link-card" title="${escapeHtml(`${titleText} — ${safeUrl}`)}" onclick="event.stopPropagation()">
+        <a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="user-link-card" data-url-key="${escapeHtml(cleanCanonicalUrl(cleanUrl))}" title="${escapeHtml(`${titleText} — ${safeUrl}`)}" onclick="event.stopPropagation()">
             <div class="user-link-card-main">
                 <span class="user-link-domain-badge ${badgeClass}">
-                    <i class="${badgeIcon}"></i> ${badgeLabel}
+                    <i class="${badgeIcon}"></i> ${escapeHtml(badgeLabel)}
                 </span>
                 <span class="user-link-card-title">${escapeHtml(titleText)}</span>
             </div>
@@ -2431,7 +2619,7 @@ function _buildUserLinkCardHTML(url, sourceTitle = "") {
     `;
 }
 
-function renderUserPromptWithPills(rawText, urlList = [], sources = []) {
+function renderUserPromptWithPills(rawText, urlList = [], sources = [], urlTitles = []) {
     const cleanTextDedup = deduplicateUrlsInText(rawText);
     if (!cleanTextDedup && (!urlList || urlList.length === 0)) {
         return '<span style="color:var(--text-secondary); font-style:italic;">[Kiểm duyệt tệp tin]</span>';
@@ -2474,9 +2662,11 @@ function renderUserPromptWithPills(rawText, urlList = [], sources = []) {
         cardsHtml = '<div class="user-link-card-list">' +
             uniqueUrls.map(u => _buildUserLinkCardHTML(
                 u,
-                findSourceTitleForUrl(u, sources)
+                findSourceTitleForUrl(u, sources),
+                urlTitles
             )).join('') +
             '</div>';
+        uniqueUrls.forEach(requestUrlPreview);
     }
 
     let textContentHtml = '';
@@ -2485,48 +2675,6 @@ function renderUserPromptWithPills(rawText, urlList = [], sources = []) {
     }
 
     return cardsHtml + textContentHtml;
-}
-
-function renderAudioForensicBadgeHTML(forensics, transcript) {
-    if (!forensics || typeof forensics !== "object") {
-        if (transcript && String(transcript).trim()) {
-            return `<div class="audio-transcript-box">${escapeHtml(transcript)}</div>`;
-        }
-        return "";
-    }
-
-    const riskLevel = forensics.risk_level || "UNKNOWN";
-    const riskScore = typeof forensics.risk_score === "number" ? forensics.risk_score : 0;
-
-    let badgeClass = "risk-unknown";
-    let badgeIcon = "fa-solid fa-circle-question";
-    let badgeLabel = "Chưa xác định";
-
-    if (riskLevel === "NATURAL_LIKELY") {
-        badgeClass = "risk-natural"; badgeIcon = "fa-solid fa-circle-check"; badgeLabel = "Tự nhiên (khả năng cao)";
-    } else if (riskLevel === "LOW_RISK_MILD_ANOMALY") {
-        badgeClass = "risk-low"; badgeIcon = "fa-solid fa-circle-info"; badgeLabel = "Bất thường nhẹ";
-    } else if (riskLevel === "MEDIUM_RISK_SUSPICIOUS") {
-        badgeClass = "risk-medium"; badgeIcon = "fa-solid fa-triangle-exclamation"; badgeLabel = "Đáng ngờ";
-    } else if (riskLevel === "HIGH_RISK_DEEPFAKE") {
-        badgeClass = "risk-high"; badgeIcon = "fa-solid fa-skull-crossbones"; badgeLabel = "Nghi vấn Deepfake cao";
-    }
-
-    let html = `
-        <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-top:6px;">
-            <span class="audio-forensic-badge ${badgeClass}">
-                <i class="${badgeIcon}"></i> ${escapeHtml(badgeLabel)} (${riskScore}/100)
-            </span>
-        </div>
-    `;
-
-    const transcriptText = transcript ? String(transcript).trim() : "";
-    if (transcriptText) {
-        const preview = transcriptText.length > 400 ? transcriptText.substring(0, 400) + "..." : transcriptText;
-        html += `<div class="audio-transcript-box">${escapeHtml(preview)}</div>`;
-    }
-
-    return html;
 }
 
 function autoResizeTextarea(textareaEl) {
@@ -2608,7 +2756,20 @@ function renderSourcesJsonAccordion(sources) {
                 ? 'Báo chí'
                 : source.type === 'Mạng xã hội'
                     ? 'Mạng xã hội'
-                    : 'Web'
+                    : 'Web',
+            sourceOrigin: source.source_origin === 'original_report'
+                ? 'Báo cáo gốc'
+                : source.source_origin === 'followup_search'
+                    ? 'Nguồn bổ sung'
+                    : '',
+            domainClass: [
+                'OFFICIAL_GOV',
+                'OFFICIAL_MEDIA',
+                'SOCIAL_MEDIA',
+                'GENERAL_WEB'
+            ].includes(source.domain_class)
+                ? source.domain_class
+                : ''
         });
     });
 
@@ -2618,10 +2779,18 @@ function renderSourcesJsonAccordion(sources) {
             : source.type === 'Mạng xã hội'
                 ? '<span class="source-domain-badge social-badge"><i class="fa-solid fa-share-nodes"></i> MXH</span>'
                 : '<span class="source-domain-badge web-badge"><i class="fa-solid fa-globe"></i> Web</span>';
+        const originBadge = source.sourceOrigin
+            ? `<span class="source-domain-badge web-badge">${escapeHtml(source.sourceOrigin)}</span>`
+            : '';
+        const classBadge = source.sourceOrigin && source.domainClass
+            ? `<span class="source-domain-badge web-badge">${escapeHtml(source.domainClass)}</span>`
+            : '';
         return `
             <a href="${escapeHtml(source.url)}" target="_blank" rel="noopener noreferrer" class="source-card-item">
                 <div class="source-main-info">
                     ${badge}
+                    ${originBadge}
+                    ${classBadge}
                     <span class="source-title-text" title="${escapeHtml(source.title)}">${escapeHtml(source.title)}</span>
                 </div>
                 <i class="fa-solid fa-arrow-up-right-from-square source-card-arrow"></i>
@@ -2806,6 +2975,13 @@ function stripSourcesAccordionMarkup(content) {
     );
 }
 
+function getCachedReportSources(reportId) {
+    const report = cachedHistoryData.find(item =>
+        item && String(item.id) === String(reportId)
+    );
+    return Array.isArray(report?.sources_verified) ? report.sources_verified : [];
+}
+
 function keepSingleSourcesAccordion(html) {
     let found = false;
     return String(html || '').replace(
@@ -2818,7 +2994,100 @@ function keepSingleSourcesAccordion(html) {
     );
 }
 
-function formatSearchSources(markdownText) {
+function linkifyInlineSources(containerEl, sourcesList) {
+    if (!containerEl) return;
+    const sources = Array.isArray(sourcesList) ? sourcesList : [];
+    const citationPattern = /\[?\s*Nguồn\s+#?\s*\d+(?:\s*,\s*(?:Nguồn\s+)?#?\s*\d+)*\s*\]?/gi;
+    const numberPattern = /(?:Nguồn\s*)?#?\s*(\d+)/gi;
+    const walker = document.createTreeWalker(
+        containerEl,
+        NodeFilter.SHOW_TEXT,
+        {
+            acceptNode(node) {
+                const parent = node.parentElement;
+                if (!parent || parent.closest(
+                    'pre, code, a, .inline-source-link, .inline-source-reference'
+                )) {
+                    return NodeFilter.FILTER_REJECT;
+                }
+                citationPattern.lastIndex = 0;
+                return citationPattern.test(node.nodeValue || '')
+                    ? NodeFilter.FILTER_ACCEPT
+                    : NodeFilter.FILTER_REJECT;
+            }
+        }
+    );
+    const textNodes = [];
+    while (walker.nextNode()) textNodes.push(walker.currentNode);
+
+    textNodes.forEach(textNode => {
+        const text = textNode.nodeValue || '';
+        const fragment = document.createDocumentFragment();
+        let lastIndex = 0;
+        citationPattern.lastIndex = 0;
+        for (const match of text.matchAll(citationPattern)) {
+            const citation = match[0];
+            const start = match.index ?? 0;
+            if (start > lastIndex) {
+                fragment.appendChild(document.createTextNode(text.slice(lastIndex, start)));
+            }
+            const indices = Array.from(citation.matchAll(numberPattern), item =>
+                Number(item[1])
+            ).filter(index => Number.isInteger(index) && index > 0);
+
+            indices.forEach((index, itemPosition) => {
+                if (itemPosition > 0) {
+                    fragment.appendChild(document.createTextNode(', '));
+                }
+                const indexedSource = sources.find(item =>
+                    item && typeof item === 'object' &&
+                    item.index !== undefined && item.index !== null &&
+                    String(item.index).trim() !== '' &&
+                    Number(item.index) === index
+                );
+                const positionalSource = sources[index - 1];
+                const source = indexedSource || (
+                    positionalSource &&
+                    (positionalSource.index === undefined ||
+                        positionalSource.index === null ||
+                        String(positionalSource.index).trim() === '')
+                        ? positionalSource
+                        : null
+                );
+                const strong = document.createElement('strong');
+                strong.className = 'inline-source-reference';
+                strong.textContent = `[Nguồn ${index}]`;
+
+                const rawUrl = String(source?.url || source?.uri || '').trim();
+                let parsedUrl = null;
+                try {
+                    parsedUrl = new URL(rawUrl);
+                } catch {
+                    parsedUrl = null;
+                }
+                if (parsedUrl && ['http:', 'https:'].includes(parsedUrl.protocol) && parsedUrl.hostname) {
+                    const link = document.createElement('a');
+                    link.className = 'inline-source-link';
+                    link.href = parsedUrl.href;
+                    link.target = '_blank';
+                    link.rel = 'noopener noreferrer';
+                    link.title = String(source.title || `Nguồn ${index}`);
+                    link.appendChild(strong);
+                    fragment.appendChild(link);
+                } else {
+                    fragment.appendChild(strong);
+                }
+            });
+            lastIndex = start + citation.length;
+        }
+        if (lastIndex < text.length) {
+            fragment.appendChild(document.createTextNode(text.slice(lastIndex)));
+        }
+        textNode.replaceWith(fragment);
+    });
+}
+
+function formatSearchSources(markdownText, sourcesList = []) {
     const sourceSplit = splitSourcesJsonAppendix(markdownText);
     let reportText = stripSourcesAccordionMarkup(sourceSplit.report);
     if (sourceSplit.complete) {
@@ -2835,9 +3104,15 @@ function formatSearchSources(markdownText) {
     }
     html = keepSingleSourcesAccordion(html);
     if (thinkingSplit.hasThinking) {
-        return renderThinkingAccordion(thinkingSplit.trace, thinkingSplit.inProgress) + html;
+        html = renderThinkingAccordion(thinkingSplit.trace, thinkingSplit.inProgress) + html;
     }
-    return html;
+    const parsedHtml = document.createElement('div');
+    parsedHtml.innerHTML = html;
+    linkifyInlineSources(
+        parsedHtml,
+        sourceSplit.complete ? sourceSplit.sources : sourcesList
+    );
+    return parsedHtml.innerHTML;
 }
 
 function formatSearchSourcesBody(markdownText) {
@@ -2846,10 +3121,15 @@ function formatSearchSourcesBody(markdownText) {
     const sourceMarker = SOURCE_APPENDIX_PATTERN;
     const match = markdownText.match(sourceMarker);
     const cleanReportBody = content => content
-        .replace(/^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?\[Nguồn #\d+\](?:\*\*)?[^\n]*$/gim, '')
-        .replace(/[ \t]*\[Nguồn #\d+\](?:\((?:https?:\/\/[^)\s]+)\))?/gi, '')
-        .replace(/\[([^\]]+)\]\(https?:\/\/[^)\s]+\)/gi, '$1')
-        .replace(/https?:\/\/[^\s)\>]+/gi, '')
+        .replace(/\[([^\]]+)\]\(([^)\s]+)\)/gi, (markdownLink, label, rawUrl) => {
+            try {
+                const url = new URL(rawUrl);
+                return ['http:', 'https:'].includes(url.protocol) ? markdownLink : label;
+            } catch {
+                return label;
+            }
+        })
+        .replace(/(?<!\()https?:\/\/[^\s)\>]+/gi, '')
         .replace(/(^|\n)[ \t]*\/\/[^\n]*/g, '$1');
 
     if (match) {
@@ -2950,6 +3230,7 @@ async function send(forceSend = false) {
     const requestFiles = [...attachedFiles];
     const requestPastedImages = getPastedImagesForState('chat').map(image => ({ ...image }));
     const requestUrls = [...attachedUrls];
+    const requestUrlTitles = getUrlTitlesForUrls(requestUrls);
 
     const wordCount = prompt.split(/\s+/).filter(Boolean).length;
     if (wordCount > currentLimits.max_prompt_words) {
@@ -3012,7 +3293,12 @@ async function send(forceSend = false) {
         currentSession = createNewChatSession(true);
     }
 
-    const sessionTitle = generateSessionTitle(prompt || (requestFiles.length ? requestFiles[0].name : "Kiểm duyệt tệp tin"));
+    const sessionTitle = generateSessionTitle(
+        prompt,
+        requestUrls,
+        requestFiles,
+        requestUrlTitles
+    );
     currentSession.title = sessionTitle;
     renderChatSessionsTabs();
 
@@ -3063,6 +3349,7 @@ async function send(forceSend = false) {
         id: clientReportId,
         prompt: prompt,
         urls: [...requestUrls],
+        url_titles: requestUrlTitles,
         files: [...requestFiles],
         pasted_images: requestPastedImages.map(image => image.base64),
         reused_media: [],
@@ -3122,7 +3409,7 @@ async function send(forceSend = false) {
     <div class="user-bubble-wrapper" id="user-bubble-wrapper-${clientReportId}">
         ${mediaHtml}
         <div class="user-msg-text" id="user-text-${clientReportId}">
-            ${renderUserPromptWithPills(prompt, requestUrls)}
+            ${renderUserPromptWithPills(prompt, requestUrls, [], requestUrlTitles)}
         </div>
         <div class="user-msg-footer" id="user-footer-${clientReportId}">
             <button type="button" class="user-edit-btn" onclick="startEditUserPrompt('${clientReportId}')" title="Chỉnh sửa câu hỏi này">
@@ -3158,8 +3445,10 @@ async function send(forceSend = false) {
         status: "PROCESSING",
         query: prompt || "Kiểm duyệt dữ liệu",
         query_input: prompt || "Kiểm duyệt dữ liệu",
+        session_title: sessionTitle,
         raw_prompt: prompt,
         urls: [...requestUrls],
+        url_titles: requestUrlTitles,
         media: [],
         sources_verified: [],
         report_summary: "⏳ Đang xử lý đối soát thực tế và phân tích kỹ thuật số..."
@@ -3171,6 +3460,7 @@ async function send(forceSend = false) {
     formData.append('report_id', clientReportId);
     formData.append('prompt', prompt);
     formData.append('urls', JSON.stringify(requestUrls));
+    formData.append('url_titles', JSON.stringify(requestUrlTitles));
     formData.append('reused_media', JSON.stringify([]));
     formData.append('pasted_images', JSON.stringify(requestPastedImages.map(image => image.base64)));
     requestFiles.forEach(f => formData.append('files', f));
@@ -3209,7 +3499,10 @@ async function send(forceSend = false) {
             const liveBubble = document.getElementById(`bot-bubble-${clientReportId}`);
             if (liveBubble && activeSessionId === targetSessionRef.id) {
                 const shouldFollowOutput = isChatNearBottom(chatScrollContainer);
-                liveBubble.innerHTML = formatSearchSources(targetSessionRef.streamBuffer) + '<span class="typing-cursor"></span>';
+                liveBubble.innerHTML = formatSearchSources(
+                    targetSessionRef.streamBuffer,
+                    getCachedReportSources(clientReportId)
+                ) + '<span class="typing-cursor"></span>';
                 if (shouldFollowOutput) chatScrollContainer.scrollTop = chatScrollContainer.scrollHeight;
             }
         });
@@ -3331,7 +3624,10 @@ async function send(forceSend = false) {
 
             if (wasStopped) {
                 // [VẤN ĐỀ 4] Hiển thị partial + nhãn STOPPED
-                const partialHtml = formatSearchSources(targetSessionRef.streamBuffer || "*(Chưa có nội dung nào được tạo)*");
+                const partialHtml = formatSearchSources(
+                    targetSessionRef.streamBuffer || "*(Chưa có nội dung nào được tạo)*",
+                    getCachedReportSources(assignedReportId)
+                );
                 botBubble.innerHTML = partialHtml + `
                     <div style="border:1.5px solid #94a3b8; background:rgba(148,163,184,0.08); border-radius:12px; padding:14px 18px; margin:12px 0; display:flex; align-items:center; gap:10px;">
                         <i class="fa-solid fa-hand" style="color:#cbd5e1; font-size:1.2rem;"></i>
@@ -3381,7 +3677,10 @@ async function send(forceSend = false) {
             if (!historySynced) {
                 if (!hadError && !wasStopped) {
                     const feedbackBarHtml = renderFeedbackBarHTML(assignedReportId, 0, 0, [], targetSessionRef.fullMarkdownText, false, false);
-                    const finalHtml = formatSearchSources(targetSessionRef.fullMarkdownText) + feedbackBarHtml;
+                    const finalHtml = formatSearchSources(
+                        targetSessionRef.fullMarkdownText,
+                        getCachedReportSources(assignedReportId)
+                    ) + feedbackBarHtml;
 
                     botBubble.innerHTML = finalHtml;
                     if (activeSessionId === targetSessionRef.id) {
@@ -3678,7 +3977,8 @@ function removeUserEditAttachment(reportId, kind, index) {
             textEl.innerHTML = renderUserPromptWithPills(
                 payload.prompt || "",
                 payload.urls || [],
-                historyItem?.sources_verified || []
+                historyItem?.sources_verified || [],
+                historyItem?.url_titles || []
             );
         }
     }
@@ -3787,7 +4087,8 @@ async function submitEditUserPrompt(reportId) {
         textEl.innerHTML = renderUserPromptWithPills(
             newPrompt,
             payload.urls || [],
-            item?.sources_verified || []
+            item?.sources_verified || [],
+            item?.url_titles || []
         );
         textEl.style.display = 'block';
     }
@@ -3848,7 +4149,12 @@ async function handleRegenerate(reportId) {
         currentSession = activeSessionId ? session_store[activeSessionId] : null;
         if (currentSession && currentSession.reportId && currentSession.reportId !== reportId) {
             const messagesBox = document.getElementById('messagesContainer');
-            const sessionTitle = generateSessionTitle(payload.prompt || "Tạo lại báo cáo");
+            const sessionTitle = generateSessionTitle(
+                payload.prompt || "Tạo lại báo cáo",
+                payload.urls || [],
+                payload.files || [],
+                payload.url_titles || []
+            );
             currentSession = createNewChatSession(false, `Tạo lại: ${sessionTitle}`);
             createdSessionForRegeneration = true;
             currentSession.messagesHtml = messagesBox ? messagesBox.innerHTML : "";
@@ -3932,6 +4238,7 @@ async function handleRegenerate(reportId) {
     formData.append('report_id', reportId);
     formData.append('prompt', cleanPrompt);
     formData.append('urls', JSON.stringify(cleanUrls));
+    formData.append('url_titles', JSON.stringify(getUrlTitlesForUrls(cleanUrls, payload?.url_titles || [])));
     formData.append('reused_media', JSON.stringify(payload?.reused_media || []));
     formData.append('pasted_images', JSON.stringify(payload?.pasted_images || []));
     if (payload?.files && payload.files.length > 0) {
@@ -3950,7 +4257,10 @@ async function handleRegenerate(reportId) {
         if (activeSessionId === currentSession.id) {
             const chatScrollContainer = document.getElementById('chatBox');
             const shouldFollowOutput = chatScrollContainer && isChatNearBottom(chatScrollContainer);
-            botBubble.innerHTML = formatSearchSources(currentSession.streamBuffer) + '<span class="typing-cursor"></span>';
+            botBubble.innerHTML = formatSearchSources(
+                currentSession.streamBuffer,
+                getCachedReportSources(reportId)
+            ) + '<span class="typing-cursor"></span>';
             if (shouldFollowOutput) chatScrollContainer.scrollTop = chatScrollContainer.scrollHeight;
         }
     });
@@ -4017,7 +4327,10 @@ async function handleRegenerate(reportId) {
             regenStopped = false;
         } else if (e.name === 'AbortError') {
             regenStopped = true;
-            botBubble.innerHTML = formatSearchSources(fullMarkdownText || "*(Chưa có nội dung nào được tạo)*") + `
+            botBubble.innerHTML = formatSearchSources(
+                fullMarkdownText || "*(Chưa có nội dung nào được tạo)*",
+                getCachedReportSources(reportId)
+            ) + `
                 <div style="border:1.5px solid #94a3b8; background:rgba(148,163,184,0.08); border-radius:12px; padding:14px 18px; margin:12px 0; display:flex; align-items:center; gap:10px;">
                     <i class="fa-solid fa-hand" style="color:#cbd5e1; font-size:1.2rem;"></i>
                     <div style="font-size:0.88rem; color:var(--text-primary);">
@@ -4065,7 +4378,10 @@ async function handleRegenerate(reportId) {
             if (!regenError && !regenStopped) {
                 const finalReportText = currentSession.fullMarkdownText || fullMarkdownText;
                 const feedbackBarHtml = renderFeedbackBarHTML(reportId, 0, 0, [], finalReportText, false, false);
-                botBubble.innerHTML = formatSearchSources(finalReportText) + feedbackBarHtml;
+                botBubble.innerHTML = formatSearchSources(
+                    finalReportText,
+                    getCachedReportSources(reportId)
+                ) + feedbackBarHtml;
 
                 if (window.renderMathInElement) {
                     renderMathInElement(botBubble, {
@@ -4126,6 +4442,7 @@ function registerTaskPayloadFromHistoryItem(item) {
         id: item.id,
         prompt: deduplicateUrlsInText(finalPrompt),
         urls: detectedUrls,
+        url_titles: item.url_titles || [],
         files: [],
         reused_media: mediaList,
         ocr_text: "",
@@ -4190,6 +4507,13 @@ async function loadHistoryItemToChatDirect(item, targetSessionOverride = null) {
     }
 
     const workspaceSession = historySession;
+    workspaceSession.title = item.session_title || generateSessionTitle(
+        item.raw_prompt || item.query || item.query_input || "",
+        item.urls,
+        item.media,
+        item.url_titles
+    );
+    renderChatSessionsTabs();
     const workspaceHolder = workspaceSession ? `session:${workspaceSession.id}` : "workspace:default";
     const previousReportId = workspaceSession?.reportId || activeWorkspaceReportId;
     const alreadyOwnedByWorkspace = reportDetailOwnerships
@@ -4235,7 +4559,7 @@ async function loadHistoryItemToChatDirect(item, targetSessionOverride = null) {
                         <audio controls src="${fullUrl}" style="width:100%; height:32px; margin-bottom:6px;"></audio>`;
                     if (m.extracted_text) {
                         audioBlock += `<div style="font-size:0.78rem; color:rgba(255,255,255,0.75); line-height:1.5; max-height:120px; overflow-y:auto; font-style:italic;">
-                            <strong style="color:var(--audio-badge-color);">Bản gỡ băng:</strong> ${escapeHtml(m.extracted_text.substring(0, 300))}${m.extracted_text.length > 300 ? '...' : ''}
+                            <strong style="color:var(--audio-badge-color);">Văn bản liên quan:</strong> ${escapeHtml(m.extracted_text.substring(0, 300))}${m.extracted_text.length > 300 ? '...' : ''}
                         </div>`;
                     }
                     audioBlock += `</div>`;
@@ -4266,7 +4590,7 @@ async function loadHistoryItemToChatDirect(item, targetSessionOverride = null) {
         <div class="user-bubble-wrapper" id="user-bubble-wrapper-${item.id}">
             ${mediaHtml}
             <div class="user-msg-text" id="user-text-${item.id}">
-                ${renderUserPromptWithPills(rawContent, item.urls, item.sources_verified)}
+                ${renderUserPromptWithPills(rawContent, item.urls, item.sources_verified, item.url_titles)}
             </div>
             <div class="user-msg-footer" id="user-footer-${item.id}">
                 <button type="button" class="user-edit-btn" onclick="startEditUserPrompt('${item.id}')" title="Chỉnh sửa câu hỏi này">
@@ -4306,7 +4630,9 @@ async function loadHistoryItemToChatDirect(item, targetSessionOverride = null) {
         } else if (item.status === 'STOPPED') {
             // [VẤN ĐỀ 4] Hiển thị trạng thái STOPPED
             let fullContent = item.full_report || item.ai_analysis || '';
-            const partialHtml = fullContent ? formatSearchSources(fullContent) : "";
+            const partialHtml = fullContent
+                ? formatSearchSources(fullContent, item.sources_verified)
+                : "";
             const feedbackBarHtml = renderFeedbackBarHTML(item.id, 0, 0, [], fullContent, false, false);
             botBubble.innerHTML = partialHtml + `
                 <div style="border:1.5px solid #94a3b8; background:rgba(148,163,184,0.08); border-radius:12px; padding:14px 18px; margin:12px 0; display:flex; align-items:center; gap:10px;">
@@ -4334,7 +4660,7 @@ async function loadHistoryItemToChatDirect(item, targetSessionOverride = null) {
 
             fullContent = appendVerifiedSourcesMarkdown(fullContent, item.sources_verified);
 
-            const formattedReportHtml = formatSearchSources(fullContent);
+            const formattedReportHtml = formatSearchSources(fullContent, item.sources_verified);
             const feedbackBarHtml = renderFeedbackBarHTML(item.id, item.agree_count || 0, item.disagree_count || 0, item.comments || [], fullContent, false, false);
             botBubble.innerHTML = formattedReportHtml + feedbackBarHtml;
         }
@@ -4786,7 +5112,7 @@ async function openReportDetailModalWithItem(item, preserveSync = false) {
 
     fullContent = appendVerifiedSourcesMarkdown(fullContent, item.sources_verified);
 
-    const formattedReportHtml = formatSearchSources(fullContent);
+    const formattedReportHtml = formatSearchSources(fullContent, item.sources_verified);
 
     const feedbackBarHtml = renderFeedbackBarHTML(
         item.id,
@@ -5156,10 +5482,26 @@ async function askFollowupQuestion(reportId, questionText, isModal = false, targ
     chatBox.scrollTop = chatBox.scrollHeight;
 
     let reportContext = "";
-    const currentItem = currentlyModalReportItem || cachedHistoryData.find(h => h.id === reportId) || cachedForumData.find(f => f.id === reportId);
+    const sameReport = item => item && (
+        String(item.id) === String(reportId) ||
+        String(item.origin_report_id || "") === String(reportId)
+    );
+    const currentItem = [
+        sameReport(currentlyModalReportItem) ? currentlyModalReportItem : null,
+        cachedHistoryData.find(sameReport),
+        cachedForumData.find(sameReport)
+    ].find(Boolean);
     if (currentItem) reportContext = currentItem.full_report || currentItem.ai_analysis || "";
+    const savedQueries = Array.isArray(currentItem?.google_search_queries)
+        ? currentItem.google_search_queries
+        : [];
+    const previousRunId = [...savedQueries].reverse()
+        .find(item => item && item.exa_run_id)?.exa_run_id || "";
 
     lastFollowupMap[reportId] = { questionText, reportContext };
+    const verifiedSources = Array.isArray(currentItem?.sources_verified)
+        ? currentItem.sources_verified
+        : [];
     isFollowupGenerating = true;
     updateFollowupUI(reportId, true, isModal);
     followupAbortController = new AbortController();
@@ -5168,14 +5510,24 @@ async function askFollowupQuestion(reportId, questionText, isModal = false, targ
 
     let fullText = "";
     const renderScheduler = createStreamRenderScheduler(() => {
-        aiMsg.innerHTML = formatSearchSources(fullText);
+        aiMsg.innerHTML = formatSearchSources(fullText, verifiedSources);
         chatBox.scrollTop = chatBox.scrollHeight;
     }, 60);
     try {
         const res = await fetch(`${window.location.origin}/api/followup`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' },
-            body: JSON.stringify({ report_id: reportId, question: questionText, report_context: reportContext }),
+            body: JSON.stringify({
+                report_id: reportId,
+                question: questionText,
+                report_context: reportContext,
+                original_query: currentItem?.query_input || currentItem?.query ||
+                    currentItem?.raw_prompt || currentItem?.content || "",
+                original_sources: Array.isArray(currentItem?.sources_verified)
+                    ? currentItem.sources_verified
+                    : [],
+                previous_run_id: previousRunId
+            }),
             signal: followupAbortController.signal
         });
 
@@ -5192,9 +5544,6 @@ async function askFollowupQuestion(reportId, questionText, isModal = false, targ
             return;
         }
 
-        const verifiedSources = Array.isArray(currentItem?.sources_verified)
-            ? currentItem.sources_verified
-            : [];
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         while (true) {
@@ -5206,16 +5555,15 @@ async function askFollowupQuestion(reportId, questionText, isModal = false, targ
         fullText += decoder.decode();
         renderScheduler.flush();
         aiMsg.innerHTML = formatSearchSources(
-            appendVerifiedSourcesMarkdown(fullText, verifiedSources)
+            appendVerifiedSourcesMarkdown(fullText, verifiedSources),
+            verifiedSources
         );
     } catch (err) {
         if (err.name === 'AbortError') {
             renderScheduler.cancel();
-            const verifiedSources = Array.isArray(currentItem?.sources_verified)
-                ? currentItem.sources_verified
-                : [];
             aiMsg.innerHTML = formatSearchSources(
-                appendVerifiedSourcesMarkdown(fullText || "*(Đã dừng tạo phản hồi)*", verifiedSources)
+                appendVerifiedSourcesMarkdown(fullText || "*(Đã dừng tạo phản hồi)*", verifiedSources),
+                verifiedSources
             );
         } else {
             renderScheduler.cancel();
@@ -5240,7 +5588,7 @@ async function askFollowupQuestion(reportId, questionText, isModal = false, targ
 /* ==============================================================================
    26. FORUM MANAGEMENT
    ============================================================================== */
-function matchRecordMultiField(item, tokens, cleanKw, filterTag) {
+function matchRecordMultiField(item, tokens, filterTag) {
     if (!item) return false;
     if (filterTag && filterTag !== "ALL") {
         try {
@@ -5256,16 +5604,11 @@ function matchRecordMultiField(item, tokens, cleanKw, filterTag) {
         item.query_input || '',
         item.raw_prompt || '',
         item.content || '',
-        item.author_name || '',
-        item.username || '',
-        item.scraped_content || '',
-        item.report_summary || '',
-        item.full_report || '',
-        item.ai_analysis || ''
+        ...(Array.isArray(item.urls) ? item.urls : [])
     ];
     const combined = removeVietnameseTones(fields.join(' '));
-    if (cleanKw && combined.includes(cleanKw)) return true;
-    return tokens.every(tok => combined.includes(tok));
+    const words = new Set(combined.match(/[\p{L}\p{N}_]+/gu) || []);
+    return tokens.every(tok => tok.length <= 2 ? words.has(tok) : combined.includes(tok));
 }
 
 async function submitDirectForumPost() {
@@ -5421,7 +5764,7 @@ function performClientSearchForum(rawKw) {
 
     const filtered = safeData.filter(item => {
         try {
-            return matchRecordMultiField(item, tokens, cleanKw, currentForumFilter);
+            return matchRecordMultiField(item, tokens, currentForumFilter);
         } catch (ex) {
             console.warn("[FORUM FILTER ERROR]", ex);
             return false;
@@ -5476,6 +5819,12 @@ function renderForumList(forumPosts, searchKeyword = "") {
 
                 const rawContent = cleanHistoryQueryText(item.query || item.query_input || item.content || "");
                 const cleanContent = rawContent ? rawContent.trim().replace(/^\s+/, '') : '';
+                const forumContentHtml = renderUserPromptWithPills(
+                    cleanContent,
+                    item.urls,
+                    item.sources_verified,
+                    item.url_titles
+                );
                 const agrees = parseInt(item.agree_count) || 0;
                 const disagrees = parseInt(item.disagree_count) || 0;
                 const commentsArr = Array.isArray(item.comments) ? item.comments : [];
@@ -5544,7 +5893,7 @@ function renderForumList(forumPosts, searchKeyword = "") {
                         <span class="credibility-score-banner"><i class="fa-solid fa-star" style="color:#fbbf24;"></i> Thang điểm: <strong>${escapeHtml(String(meta.display_score))}</strong></span>
                     </div>
 
-                    <div class="history-query-quote" onclick="openReportDetailFromForumDirect('${safeId}')">${escapeHtml(cleanContent)}</div>
+                    <div class="history-query-quote" onclick="openReportDetailFromForumDirect('${safeId}')">${forumContentHtml}</div>
 
                     <div class="history-card-footer">
                         <div style="display:flex; gap:14px; font-size:0.82rem; font-weight:700;">
@@ -6108,22 +6457,92 @@ function setHistoryFilter(verdictTag, btnEl) {
 }
 
 function performClientSearchHistory(rawKw) {
-    const safeData = Array.isArray(cachedHistoryData) ? cachedHistoryData : [];
-    const cleanKw = removeVietnameseTones(rawKw);
-    const tokens = cleanKw.split(/\s+/).filter(Boolean);
+    const keyword = String(rawKw || "").trim();
+    const sequence = ++historySearchSequence;
+    if (historySearchController) {
+        historySearchController.abort();
+        historySearchController = null;
+    }
 
-    const filtered = safeData.filter(item => {
-        try {
-            return matchRecordMultiField(item, tokens, cleanKw, currentHistoryFilter);
-        } catch (ex) {
-            return false;
+    const applyVerdictFilter = data => {
+        const safeData = Array.isArray(data) ? data : [];
+        if (currentHistoryFilter === "ALL") return safeData;
+        return safeData.filter(item => {
+            try {
+                return extractClientVerdictAndScore(item)?.verdict === currentHistoryFilter;
+            } catch (error) {
+                return false;
+            }
+        });
+    };
+
+    if (!keyword) {
+        historySearchQuery = "";
+        renderHistoryList(
+            applyVerdictFilter(cachedHistoryData.filter(item => !isClientDeleted(deletedHistoryIds, item.id))),
+            ""
+        );
+        return;
+    }
+
+    historySearchQuery = keyword;
+    historyVisibleCount = PAGE_STEP;
+    const controller = new AbortController();
+    historySearchController = controller;
+    const container = document.getElementById('historyListContainer');
+    if (container) {
+        container.innerHTML = `
+            <div style="text-align:center; color:var(--text-secondary); padding:36px;">
+                <i class="fa-solid fa-spinner fa-spin" style="font-size:1.6rem; margin-bottom:10px; display:block;"></i>
+                Đang tìm trong lịch sử...
+            </div>`;
+    }
+
+    fetch(
+        `${window.location.origin}/api/history/search?keyword=${encodeURIComponent(keyword)}`,
+        {
+            headers: { 'ngrok-skip-browser-warning': 'true' },
+            cache: 'no-store',
+            signal: controller.signal,
         }
+    ).then(async response => {
+        if (!response.ok) {
+            const errorData = await response.json().catch(() => ({}));
+            throw new Error(errorData.detail || errorData.message || `Không thể tìm lịch sử (HTTP ${response.status}).`);
+        }
+        const results = await response.json();
+        if (!Array.isArray(results)) throw new Error("Kết quả tìm kiếm lịch sử không đúng định dạng.");
+        if (
+            sequence !== historySearchSequence ||
+            document.getElementById('historySearchInput')?.value.trim() !== keyword
+        ) return;
+        const visibleResults = results.filter(
+            item => item && !isClientDeleted(deletedHistoryIds, item.id)
+        );
+        renderHistoryList(applyVerdictFilter(visibleResults), keyword);
+    }).catch(error => {
+        if (error.name === "AbortError" || sequence !== historySearchSequence) return;
+        console.error("[HISTORY SEARCH] Không thể tìm lịch sử:", error);
+        if (container) {
+            container.innerHTML = `
+                <div style="text-align:center; color:var(--text-secondary); padding:36px;">
+                    <i class="fa-solid fa-triangle-exclamation" style="font-size:1.8rem; margin-bottom:10px; display:block; color:#f59e0b;"></i>
+                    Không thể tìm lịch sử lúc này. ${escapeHtml(error.message || "Vui lòng thử lại.")}
+                </div>`;
+        }
+    }).finally(() => {
+        if (sequence === historySearchSequence) historySearchController = null;
     });
-    renderHistoryList(filtered, rawKw);
 }
 
 const debouncedSearchHistory = debounce((inputEl) => {
-    performClientSearchHistory(inputEl.value.trim());
+    const keyword = String(inputEl?.value || "").trim();
+    if (!keyword) {
+        historyVisibleCount = PAGE_STEP;
+        fetchHistoryData(true);
+        return;
+    }
+    performClientSearchHistory(keyword);
 }, 300);
 
 function loadMoreHistoryPosts() {
@@ -6179,6 +6598,12 @@ function renderHistoryList(historyData, searchKeyword = "") {
 
                 const rawContent = cleanHistoryQueryText(item.query || item.query_input || "");
                 const cleanContent = rawContent ? rawContent.trim().replace(/^\s+/, '') : '';
+                const sessionTitle = String(item.session_title || generateSessionTitle(
+                    item.raw_prompt || cleanContent,
+                    item.urls,
+                    mediaArr,
+                    item.url_titles
+                ));
 
                 const mediaArr = Array.isArray(item.media) ? item.media : (item.media ? [item.media] : []);
                 const mediaCount = mediaArr.length;
@@ -6262,7 +6687,8 @@ function renderHistoryList(historyData, searchKeyword = "") {
                         <span class="credibility-score-banner"><i class="fa-solid fa-star" style="color:#fbbf24;"></i> Thang điểm: <strong>${escapeHtml(String(meta.display_score))}</strong></span>
                     </div>
 
-                    <div class="history-query-quote" title="Nội dung đầu vào">${renderUserPromptWithPills(cleanContent, item.urls, item.sources_verified)}</div>
+                    <div class="history-session-title">${escapeHtml(sessionTitle)}</div>
+                    <div class="history-query-quote" title="Nội dung đầu vào">${renderUserPromptWithPills(cleanContent, item.urls, item.sources_verified, item.url_titles)}</div>
 
                     <div class="history-card-footer">
                         <div style="display:flex; align-items:center; gap:6px;">
@@ -7252,9 +7678,8 @@ function buildGuidedTourSteps() {
     add(6, 'Thời gian chờ và chi phí Exa Agent', '#cfgExaAgentTimeoutSeconds', 'Đặt timeout từ 15–900 giây và trần chi phí từ 1–100 USD khi effort là auto.', 'modal:settingsModal', { settingsTab: 'tab-exa-search' });
     add(6, 'Số nguồn và tên miền', '#cfgExaMaxResults', 'Giới hạn 1–20 citations, chọn tên miền ưu tiên hoặc loại trừ; mặc định chặn các nền tảng mạng xã hội.', 'modal:settingsModal', { settingsTab: 'tab-exa-search' });
     add(6, 'Tên miền ưu tiên / loại trừ', '#cfgExaIncludeDomains', 'Tên miền ưu tiên và loại trừ nhận danh sách phân tách bằng dấu phẩy. Xóa trắng danh sách loại trừ để bỏ lọc.', 'modal:settingsModal', { settingsTab: 'tab-exa-search' });
-    add(6, 'Tab Giới Hạn & Quota', '#tabBtnQuota', 'Xem giới hạn prompt, URL, audio, số tệp và ngôn ngữ gỡ băng.', 'modal:settingsModal', { settingsTab: 'tab-quota' });
+    add(6, 'Tab Giới Hạn & Quota', '#tabBtnQuota', 'Xem giới hạn prompt, URL và số tệp.', 'modal:settingsModal', { settingsTab: 'tab-quota' });
     add(6, 'Giới hạn prompt, tệp và URL', '#cfgMaxPromptWords', 'Điều chỉnh số từ tối đa cho prompt/URL và số lượng tệp có thể gửi.', 'modal:settingsModal', { settingsTab: 'tab-quota' });
-    add(6, 'Giới hạn Audio và ngôn ngữ gỡ băng', '#cfgMaxAudioWords', 'Điều chỉnh độ dài transcript âm thanh và ngôn ngữ nhận dạng.', 'modal:settingsModal', { settingsTab: 'tab-quota' });
     add(6, 'Khôi phục mặc định và Lưu Cấu Hình', '#settingsModal .modal-footer', 'Khôi phục mặc định gốc hoặc lưu cấu hình. Các thao tác thật bị khóa trong tour.', 'modal:settingsModal', { settingsTab: 'tab-quota' });
     add(6, 'Đóng Cài đặt', '#settingsModal .modal-header .fa-xmark', 'Chuyển sang phần tiếp theo sẽ đóng Cài đặt.', 'modal:settingsModal', { settingsTab: 'tab-quota' });
 
@@ -7993,12 +8418,18 @@ function renderPreviews() {
     attachedUrls.forEach((url, index) => {
         const chip = document.createElement('div');
         chip.className = 'preview-chip';
+        const title = getUrlTitle(url);
+        const domain = getDomainFromUrl(url);
         chip.innerHTML = `
             <i class="fa-solid fa-link" style="color:var(--accent-cyan)"></i>
-            <span>${escapeHtml(url)}</span>
+            <span style="display:flex; flex-direction:column; min-width:0;">
+                <strong style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(title)}</strong>
+                <small style="color:var(--text-secondary);">${escapeHtml(domain)}</small>
+            </span>
             <i class="fa-solid fa-xmark" style="cursor:pointer;" onclick="removeUrl(${index})"></i>
         `;
         previewsContainer.appendChild(chip);
+        requestUrlPreview(url);
     });
 }
 

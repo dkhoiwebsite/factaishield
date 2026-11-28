@@ -694,12 +694,9 @@ def get_user_effective_settings(db: Session, user_id: Optional[str], mask: bool 
 
     user_settings = user.get_settings()
     saved_model = str(user_settings.get("model") or "").strip()
-    if saved_model in {
-        "gemma-4-26b-a4b-it",
-        "openai/gpt-5.2",
-        "",
-    }:
-        user_settings["model"] = config.OPENROUTER_MODEL
+    user_settings["model"] = config.resolve_model_id(saved_model)
+    user_settings.pop("reasoning_enabled", None)
+    user_settings.pop("temperature", None)
     plain_api_key = decrypt_secret(user.openrouter_api_key or "")
 
     decrypted_settings = dict(user_settings)
@@ -770,13 +767,11 @@ def save_user_custom_settings(db: Session, user_id: str, new_settings: dict) -> 
     user.exa_api_key = final_enc_exa_api_key
 
     settings_to_store = {
-        "model": new_settings.get("model", config.OPENROUTER_MODEL),
+        "model": new_settings.get("model", config.DEFAULT_MODEL),
         "system_prompt": new_settings.get("system_prompt", config.get_dynamic_system_prompt()),
         "max_prompt_words": int(new_settings.get("max_prompt_words", config.DEFAULT_MAX_PROMPT_WORDS)),
         "max_files": int(new_settings.get("max_files", config.DEFAULT_MAX_FILES)),
         "max_url_words": int(new_settings.get("max_url_words", config.DEFAULT_MAX_URL_WORDS)),
-        "max_audio_words": int(new_settings.get("max_audio_words", config.DEFAULT_MAX_AUDIO_WORDS)),
-        "audio_transcription_language": new_settings.get("audio_transcription_language", config.AUDIO_TRANSCRIPTION_LANGUAGE),
         "exa_agent_effort": new_settings.get(
             "exa_agent_effort", config.DEFAULT_EXA_AGENT_EFFORT
         ),

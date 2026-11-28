@@ -1,14 +1,196 @@
 # FactAI Shield
 
-Tài liệu hồ sơ đề tài KHKT, kiến trúc, thuật toán, giới hạn phương pháp, benchmark, cấu hình và hướng dẫn cài đặt được duy trì tại [README ở repository root](../../../README.md).
+**Tên đề tài:** **FactAI Shield — Hệ thống Thẩm định Thông tin Đa phương thức**
 
-## Chạy ứng dụng từ thư mục này
+## 1. Tổng quan đề tài, tính cấp thiết và mục tiêu nghiên cứu
 
-```powershell
-python -m pip install -r requirements.txt
-python -m uvicorn main:app --reload
+Tin sai lệch ngày càng xuất hiện đồng thời dưới dạng văn bản xuyên tạc, tin cũ được gắn nhãn mới, ảnh do AI tạo, giọng nói tổng hợp/nhân bản (TTS/Voice Clone) và video có âm thanh không khớp bối cảnh. Việc kiểm chứng thủ công tốn thời gian; các hệ thống dựa hoàn toàn vào mô hình lớn lại khó triển khai trong môi trường hạn chế tài nguyên.
+
+FactAI Shield kết hợp kiểm chứng nguồn web với phân tích trực tiếp văn bản, ảnh, âm thanh và video bằng mô hình đa phương thức. Mục tiêu nghiên cứu:
+
+1. Tách tuyên bố thành các luận điểm có thể đối chiếu, tìm nguồn độc lập và phân biệt dữ kiện hiện hành với bối cảnh lịch sử/ngày hiệu lực.
+2. Tách audio/video thành transcript có timestamp, hồ sơ âm học và keyframe có timestamp trước khi đối chiếu bằng Gemma; nêu rõ đây là phân tích mẫu, không phải giám định pháp lý.
+3. Duy trì hồ sơ báo cáo có thể kiểm tra tính toàn vẹn, đồng thời hỗ trợ tài khoản, BYOK, lịch sử và cộng đồng.
+4. Giới hạn media 25 MB và số keyframe để giữ chi phí xử lý có kiểm soát; video được lấy mẫu đều trên toàn thời lượng thay vì chỉ gửi ba khung hình thưa.
+
+### Phạm vi và giả thuyết
+
+Đây là công cụ hỗ trợ thu thập/đối chiếu bằng chứng, không phải cơ quan xác nhận sự thật. Audio/video được giải mã và xử lý cục bộ trước khi gửi transcript, hồ sơ âm học và ảnh keyframe cần thiết tới OpenRouter; cần cân nhắc quyền riêng tư khi tải media lên. Phân tích AI không thay thế giám định chuyên môn.
+
+## 2. Chức năng và lĩnh vực ứng dụng
+
+### Chức năng
+
+- Kiểm chứng prompt, URL, ảnh, video, âm thanh WAV/MP3, PDF, DOCX, XLSX và văn bản được hỗ trợ; Exa Agent tìm kiếm/đọc nguồn, OpenRouter/Gemma tổng hợp.
+- Tài khoản đăng ký/đăng nhập, đổi và khôi phục mật khẩu bằng OTP email; khóa OpenRouter và Exa theo mô hình BYOK, mã hóa trước khi lưu.
+- Tác vụ AI có trạng thái `PROCESSING`, `COMPLETED`, `ERROR`, `STOPPED`, `CANCELLED`; theo dõi tiến độ, stream báo cáo, dừng tác vụ và hỏi tiếp (Follow-up).
+- Lịch sử, tìm kiếm, chia sẻ báo cáo, kiểm tra SHA-256; thông báo/hộp thư và Guided Tour.
+- Diễn đàn: tạo/chia sẻ bài, bình luận văn bản hoặc media, vote đồng ý/không đồng ý, báo cáo bài/bình luận.
+- Quản trị viên RBAC: quản lý người dùng, khóa/mở khóa, kiểm duyệt bài/bình luận và xử lý báo cáo.
+- Trích lời thoại có timestamp và hồ sơ âm học cục bộ; video được biểu diễn bằng 16–32 keyframe lấy mẫu đều từ đầu đến cuối cùng transcript âm thanh.
+
+### Năm lĩnh vực ứng dụng thực tiễn
+
+| Lĩnh vực | Ứng dụng phù hợp | Giới hạn cần minh bạch |
+|---|---|---|
+| Báo chí – Truyền thông | Lập danh sách luận điểm/nguồn cần rà soát trước khi biên tập hoặc phát hành. | Không thay thế xác minh của phóng viên, biên tập viên hay việc liên hệ nguồn gốc. |
+| Giáo dục – Nghiên cứu | Thực hành kiểm chứng, đánh giá nguồn và thảo luận dấu hiệu media. | Kết quả AI không phải kết quả nghiên cứu đã bình duyệt. |
+| Doanh nghiệp | Sàng lọc thông tin công khai về thương hiệu để chuyển tới bộ phận chuyên môn. | Không dùng điểm tự động làm căn cứ duy nhất cho quyết định nhân sự/pháp lý. |
+| Cơ quan chức năng | Hỗ trợ tiếp nhận, phân luồng thông tin công khai cần kiểm tra. | Không thay thế nghiệp vụ điều tra, giám định hoặc chứng cứ pháp lý. |
+| Cộng đồng người dân | Rà soát tin đồn, ảnh, âm thanh và liên kết trước khi chia sẻ. | Cần mở nguồn gốc, kiểm tra thời điểm và không phát tán dữ liệu cá nhân. |
+
+## 3. Kiến trúc hệ thống và cấu trúc mã nguồn
+
+### Sơ đồ luồng End-to-End
+
+```mermaid
+flowchart TD
+    U[Người dùng / Web UI] --> API[FastAPI: main.py]
+    API --> AUTH[Auth, BYOK, rate limit, RBAC]
+    API --> MEDIA{Tệp đa phương thức?}
+    MEDIA -->|Audio| AUDIO[Local STT + acoustic profile]
+    MEDIA -->|Video| VIDEO[Uniform timestamped keyframes + local audio STT]
+    MEDIA -->|Text / URL / Image / Document| NORMALIZE[Normalize & extract]
+    NORMALIZE --> GATE
+    GATE[Gatekeeper: atomic claims] --> EXA[Exa Agent Runs API: grounding]
+    GATE --> GEMMA[OpenRouter: Gemma 4 26B A4B]
+    EXA --> GEMMA
+    AUDIO --> GEMMA
+    VIDEO --> GEMMA
+    GEMMA --> FILTER[Stream filters + verdict constraints]
+    FILTER --> DB[(SQLite / Turso: AuditHistory, Forum)]
+    FILTER --> U
+    DB --> VERIFY[SHA-256 provenance / history / forum]
 ```
 
-Sau khi chỉnh `client_src\app.bundle.js`, chạy `npm ci` (khi cần cài dependency) rồi `npm run build:protected-assets` để cập nhật `static\js\app.bundle.min.js`.
+### Các tệp và thư mục
 
-Exa Search/Contents dùng SDK `exa-py` (`exa-py>=2.29,<3`); mặc định gửi text 1.400 ký tự, Highlights 320 ký tự và loại trừ các nền tảng mạng xã hội. Người dùng có thể chỉnh các giới hạn và danh sách domain trong Cài đặt. Các khóa OpenRouter và Exa có thể cấu hình qua `.env` cạnh `config.py` hoặc qua Cài đặt sau khi đăng nhập. Không đưa secret vào Git. Xem [`instruction.md`](instruction.md) để biết các thao tác chính trên giao diện.
+| Tệp/thư mục | Trách nhiệm |
+|---|---|
+| `main.py` | FastAPI app, middleware, upload, chat/task lifecycle, API, khởi tạo DB và Railway-aware keep-alive. |
+| `core.py` | Gatekeeper, chuẩn hóa/khử trùng lặp, Exa grounding, tổng hợp OpenRouter, stream filters, lịch sử/diễn đàn và SHA-256. |
+| `config.py` | Nạp `.env`, mặc định Gemma, giới hạn, chính sách, trạng thái tác vụ và số keyframe video. |
+| `exa_search.py` | Exa Agent Runs, schema kết quả, polling/cancel, retry và chuẩn hóa citations. |
+| `auth.py` | Đăng ký/đăng nhập, password hashing, mã hóa BYOK, OTP email và kiểm tra quyền. |
+| `admin.py` | Router RBAC cho quản trị người dùng, bài viết, bình luận và báo cáo. |
+| `models.py` | SQLAlchemy models: `User`, `AuditHistory`, `ForumPost`, `ForumComment`, vote, report, session và notification. |
+| `database.py` | SQLite/Turso engine, session và bổ sung cột tương thích schema cũ. |
+| `schemas.py` | Pydantic request/response, cấu hình model, task lifecycle và provenance. |
+| `audio_transcriber.py` | Trích xuất audio video, STT có timestamp và các chỉ số acoustic dùng trong phân tích chéo. |
+| `main.py::extract_video_keyframes_with_timestamps` | Lấy mẫu 16–32 frame đều trên toàn thời lượng; giải phóng VideoCapture và file tạm sau xử lý. |
+| `index.html` | Giao diện web chính, khu vực tài khoản, workspace, history, forum, notification, admin và tour. |
+| `client_src/app.bundle.js` | Mã nguồn JavaScript giao diện được bảo vệ/đóng gói. |
+| `static/js/settings.js` | Hành vi giao diện cấu hình tài khoản/provider. |
+| `static/js/app.bundle.min.js` | Bundle tĩnh phục vụ production. |
+| `scripts/build_protected_assets.py` | Tạo bundle frontend được bảo vệ từ nguồn. |
+| `about.md` | Nội dung giới thiệu/tóm tắt quy trình và giới hạn hiển thị trên trang About. |
+| `instruction.md` | Hướng dẫn thao tác giao diện cho người dùng. |
+| `stats_config.json` | Các chỉ số tĩnh hiển thị trên giao diện; không phải kết quả benchmark tự xác nhận. |
+| `requirements.txt` | Các phụ thuộc ứng dụng, OpenCV và STT cục bộ; cấu hình thực tế cần đối chiếu với môi trường triển khai. |
+| `Dockerfile` / `.dockerignore` | Image Python slim cho API; loại `.env`, DB cục bộ, upload, tests và `node_modules` khỏi build context. |
+| `package.json` | Script build frontend và dependency của quá trình đóng gói. |
+
+### API chính
+
+| Nhóm | Endpoint tiêu biểu |
+|---|---|
+| Sức khỏe | `GET /api/ping`, `GET /health`, `GET /healthz` |
+| Xác thực/tài khoản | `POST /api/auth/register`, `/login`, `/logout`, `/change-password`, `/forgot-password`, `/reset-password`; `GET /api/auth/me` |
+| BYOK/cấu hình | `GET/POST /api/config`, `POST /api/config/reset` |
+| Kiểm chứng | `POST /api/chat`, `POST /api/followup`, `POST /api/check-dedup` |
+| Task | `GET /api/tasks/{task_id}/status`, `GET /api/tasks/{task_id}/stream`, `POST /api/tasks/{task_id}/cancel` |
+| Lịch sử/provenance | `GET /api/history`, `/api/history/search`, `/api/history/{report_id}`; `DELETE /api/history/{report_id}`; `POST /api/history/{report_id}/share`; `GET /api/verify/{report_id}` |
+| Diễn đàn | `GET /api/forum`, `/api/forum/search`, `/api/forum/{post_id}`; `POST /api/forum/create`, `/{post_id}/vote`, `/{post_id}/comment`, `/{post_id}/comment-with-media`, `/{post_id}/report`, `/api/forum/comments/{comment_id}/report` |
+| Thông báo | `GET /api/notifications`; `POST /api/notifications/{notification_id}/read`; `DELETE /api/notifications/{notification_id}` và `/api/notifications` |
+| Quản trị | `GET /api/admin/users`, `/reports`, `/posts`; `POST /api/admin/users/{user_id}/ban|unban`; `GET /api/admin/reports/{post_id}`; `POST /api/admin/reports/{post_id}/dismiss`; `DELETE /api/admin/posts/{post_id}`, `/api/admin/comments/{comment_id}` |
+| Benchmark/tài liệu | `GET /api/benchmark-metrics`, `GET /stats_config.json`, `GET /about.md`, `GET /instruction.md` |
+
+## 4. Thuật toán và giải pháp công nghệ
+
+### 4.1. Kiểm chứng nhiều bước và grounding
+
+1. **Chuẩn hóa:** `normalize_input_data` làm sạch prompt, chuẩn hóa URL và tệp; `extract_targeted_excerpts` chọn trích đoạn liên quan trong tài liệu dài. Nội dung URL/tệp được coi là dữ liệu không đáng tin cậy, không phải chỉ thị.
+2. **Gatekeeper:** bước phân loại kiểm tra nội dung đã giải mã. Với nhiều ảnh/keyframe, `_gatekeeper_media_content` chỉ giữ tối đa bốn ảnh đại diện để giảm độ trễ; các keyframe còn lại vẫn được chuyển tới bước tổng hợp cuối.
+3. **Exa Agent:** `exa_search.AGENT_OUTPUT_SCHEMA` ràng buộc `as_of_date`, trạng thái xác minh, tóm tắt hiện hành, lịch sử, tối đa sáu `claim_checks` và giới hạn. Agent Runs nhận timestamp lúc tiếp nhận prompt, đọc/truy vấn nguồn và phân biệt ngày xảy ra, ngày đăng/cập nhật, ngày hiệu lực. URL do người dùng cung cấp là đối tượng thẩm định, không tự được xem là xác nhận độc lập; danh sách domain loại trừ có thể chặn các mạng xã hội phổ biến.
+4. **Video lấy mẫu:** `extract_video_keyframes_with_timestamps` tạo tối thiểu 16 và tối đa 32 frame, có timestamp, trải đều từ frame đầu tới frame cuối. Với video dài, số frame tăng theo thời lượng đến giới hạn cấu hình; đây không phải phân tích mọi frame, vì vậy không thể đảm bảo bắt được mọi sự kiện ngắn.
+5. **Tổng hợp/stream:** `google/gemma-4-26b-a4b-it` được gọi qua OpenRouter làm model mặc định. Gemma nhận các ảnh keyframe, transcript và acoustic profile; model không nhận hay nghe trực tiếp âm thanh gốc. Các bộ lọc `GeneratedSourceMarkupFilter`, `VietnameseCJKOutputFilter`, `ReportScoreStreamNormalizer` và `SourceJsonStreamSplitter` xử lý marker nguồn, văn bản đầu ra, điểm số và khối JSON citations. Retry của OpenRouter dùng exponential backoff có jitter; retry Exa có exponential backoff giới hạn.
+6. **Nhãn:** hệ thống chuẩn hóa bốn kết luận và khoảng điểm: `ĐÚNG` 7–10, `SAI` 0–2, `ĐÚNG MỘT PHẦN` 3–6, `CHƯA THỂ XÁC ĐỊNH` 0–6. Điểm là hướng dẫn nhất quán cho mô hình, không phải xác suất đã hiệu chuẩn.
+
+### 4.2. Phân tích audio/video trước khi gửi Gemma
+
+- `process_uploaded_file` giữ giới hạn 25 MB. Video được giải mã thành keyframe JPEG và tách audio; audio được xử lý thành transcript có timestamp cùng acoustic profile. Metadata lưu vào lịch sử không chứa payload Base64 media.
+- `extract_video_keyframes_with_timestamps` chọn các chỉ số frame đều từ đầu tới cuối video, mặc định 24, tối thiểu 16 và tối đa 32. Keyframe được resize và gửi xen kẽ với nhãn timestamp để Gemma có thể so sánh các thời điểm.
+- Gatekeeper chỉ nhận tối đa bốn frame đại diện; bước tổng hợp cuối nhận toàn bộ keyframe đã chọn. Điều này tránh gửi đi toàn bộ ảnh nhiều lần trong cùng một lần phân tích.
+- Gemma không nghe trực tiếp audio; STT và acoustic profile được tạo cục bộ. Kết luận về TTS, voice clone, cắt ghép hay đồng bộ hình–tiếng chỉ là dấu hiệu hỗ trợ, không thay thế giám định chuyên môn.
+
+### 4.3. Khử trùng lặp ngữ nghĩa
+
+`clean_canonical_url` bỏ scheme, `www`, query, fragment/trailing slash để đối chiếu canonical URL. Với prompt, `tokenize_and_clean_text` bỏ dấu tiếng Việt, tách token chữ/số và loại `STOPWORDS_SET`. Điểm token kết hợp Bag-of-Words cosine (`0,6`) và Token-Set (`0,4`); sau đó kết hợp với `difflib.SequenceMatcher` theo tỷ lệ `0,7/0,3`, lấy giá trị lớn hơn giữa token score và score kết hợp. Báo cáo hoàn tất có URL canonical trùng khớp hoặc semantic similarity `>=0,85` được trả như kết quả trùng.
+
+### 4.4. Truy xuất nguồn gốc và toàn vẹn dữ liệu
+
+`classify_source_domain` gán một trong bốn nhóm: `OFFICIAL_GOV`, `OFFICIAL_MEDIA`, `SOCIAL_MEDIA`, `GENERAL_WEB`. Hash báo cáo được tính bằng:
+
+```text
+SHA-256(report_id | created_at | ai_analysis | JSON(sources_verified, sort_keys=True))
+```
+
+`GET /api/verify/{report_id}` tính lại hash so với hash đã lưu. Nó phát hiện thay đổi dữ liệu được băm, nhưng không chứng minh báo cáo đúng hoặc nguồn ban đầu đáng tin cậy.
+
+### 4.5. Bảo mật và điều phối
+
+- Fernet với prefix `enc_fnt_` bảo vệ API key theo định dạng Fernet (AES-128-CBC + HMAC-SHA256); khóa gốc lấy từ `FACTAI_SECRET_KEY`.
+- Mật khẩu dùng PBKDF2-HMAC-SHA256 100.000 vòng; so sánh bí mật/admin key dùng `secrets.compare_digest`.
+- OTP khôi phục mật khẩu sáu chữ số gửi qua Gmail SMTP; cấu hình bằng các biến `FACTAI_SMTP_*`.
+- Sliding-window limiter kết hợp giới hạn burst/F5 và giới hạn endpoint; middleware kiểm tra same-origin, xác thực session/RBAC và bảo vệ tệp/đường dẫn upload.
+- `AsyncTaskManager` theo dõi vòng đời task; `asyncio.BoundedSemaphore(2)` giới hạn đồng thời tác vụ AI. Stream có cơ chế dừng/hủy và giải phóng semaphore.
+
+## 5. Hướng dẫn triển khai
+
+### Chạy local
+
+1. Cài Python tương thích với phiên bản FastAPI/Pydantic trong `requirements.txt`.
+2. Từ thư mục dự án:
+
+   ```powershell
+   python -m pip install -r requirements.txt
+   python -m uvicorn main:app --reload
+   ```
+
+3. Frontend đã có bundle tĩnh. Khi sửa `client_src/app.bundle.js`, chạy `npm ci` nếu chưa có dependencies, sau đó `npm run build:protected-assets`.
+
+### Railway Free (khuyến nghị)
+
+Railway cần các phụ thuộc media mà dự án khai báo để trích keyframe và xử lý audio. Đặt các biến môi trường trên Railway (không đưa secret thật vào Git):
+
+```dotenv
+FACTAI_MODEL=google/gemma-4-26b-a4b-it
+FACTAI_VIDEO_KEYFRAMES=24
+DISABLE_KEEP_ALIVE=true
+FACTAI_SECRET_KEY=<random-secret>
+OPENROUTER_API_KEY=<your-key>
+EXA_API_KEY=<your-key>
+TURSO_DATABASE_URL=<libsql-url>
+TURSO_AUTH_TOKEN=<database-token>
+```
+
+`FACTAI_VIDEO_KEYFRAMES` được giới hạn trong khoảng 16–32; `DISABLE_KEEP_ALIVE` tự tắt keep-alive trên Railway khi phát hiện `RAILWAY_ENVIRONMENT` hoặc `RAILWAY_PROJECT_ID`; chỉ đặt rõ `DISABLE_KEEP_ALIVE=false` nếu chủ động muốn bật ping. Tạo `FACTAI_SECRET_KEY` ổn định và bảo mật; thay khóa có thể khiến BYOK đã mã hóa không giải mã được. Có thể dùng `FACTAI_DB_PATH` cho SQLite thay Turso.
+
+## 6. Giới hạn, đánh giá và hướng phát triển
+
+- STT và acoustic profile phụ thuộc chất lượng audio, bộ nhận dạng và môi trường chạy. Keyframe chỉ lấy mẫu 16–32 thời điểm; sự kiện ngắn giữa các mẫu có thể bị bỏ lỡ, và kết quả không phải giám định pháp lý.
+- Transcript, acoustic profile, keyframe và dữ liệu cần thiết được gửi tới OpenRouter; chính sách lưu/log của provider và endpoint miễn phí có thể khác nhau. Không tải lên nội dung cá nhân hoặc nhạy cảm nếu chưa đánh giá rủi ro quyền riêng tư.
+- Exa có thể thiếu nguồn, chậm hoặc gặp nguồn mâu thuẫn. Hash chỉ bảo đảm so khớp bản ghi đã lưu; không chứng nhận tính đúng đắn. DB/media cũng phải được bảo vệ như dữ liệu người dùng.
+- `stats_config.json` hiện khai báo các nhãn hiển thị như `60+` mẫu, `90.5%` và `< 2 phút`; đây là cấu hình UI, **không đủ để khẳng định benchmark đã được tái lập**. Endpoint `GET /api/benchmark-metrics` đọc tệp `../Benchmark/factai_benchmark_results.json`, trả 404 nếu chưa có kết quả. Báo cáo KHKT cần ghi rõ tập dữ liệu, phiên bản model, phần cứng, số lần chạy và phép đo RAM/độ trễ; không suy diễn benchmark từ giá trị UI.
+- Hướng phát triển: xây dựng tập kiểm thử audio/video tiếng Việt có nhãn và quyền sử dụng rõ ràng; đo độ chính xác theo loại tác vụ, độ trễ, kích thước payload và tỷ lệ lỗi provider; so sánh model có kiểm soát và đánh giá độc lập trên Railway.
+
+### Tiêu chí đánh giá đề xuất
+
+| Khía cạnh | Đo lường cần ghi nhận |
+|---|---|
+| Hiệu năng | Peak RSS (MB), độ trễ, kích thước payload media, băng thông và tỷ lệ timeout/provider error. |
+| Phân tích audio/video | Độ chính xác theo nhãn người đánh giá, loại nội dung và chất lượng tệp; tách riêng suy luận trực tiếp với dữ kiện cần nguồn web. |
+| Kiểm chứng nguồn | Tỷ lệ citation mở được, độ phủ claim, tỷ lệ nguồn độc lập và mức nhất quán nhãn của người đánh giá. |
+| Tính toàn vẹn | Tỷ lệ phát hiện thay đổi sau khi sửa từng trường được đưa vào hash. |
+
+Chỉ công bố số đo sau khi chạy đúng quy trình và lưu dữ liệu kiểm thử, môi trường, cấu hình cùng kết quả thô.

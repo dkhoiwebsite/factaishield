@@ -14,9 +14,7 @@
         system_prompt: "cfgPrompt",
         max_prompt_words: "cfgMaxPromptWords",
         max_files: "cfgMaxFiles",
-        max_url_words: "cfgMaxUrlWords",
-        max_audio_words: "cfgMaxAudioWords",
-        audio_transcription_language: "cfgAudioLanguage"
+        max_url_words: "cfgMaxUrlWords"
     };
 
     function getField(id) {
@@ -99,7 +97,7 @@
             if (!settings.api_key.trim()) {
                 throw new Error("Vui lòng cấu hình OpenRouter API Key trong Cài đặt.");
             }
-            for (const key of ["max_prompt_words", "max_files", "max_url_words", "max_audio_words"]) {
+            for (const key of ["max_prompt_words", "max_files", "max_url_words"]) {
                 settings[key] = Number.parseInt(settings[key], 10);
                 if (!Number.isFinite(settings[key]) || settings[key] < 1) {
                     throw new Error("Các giá trị giới hạn phải là số nguyên dương.");

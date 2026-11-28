@@ -152,8 +152,10 @@ class AuditHistory(Base):
 
     user_prompt: Mapped[str] = mapped_column(Text, default="", nullable=False)
     query_input: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    session_title: Mapped[str] = mapped_column(Text, default="", nullable=False)
     scraped_content: Mapped[str] = mapped_column(Text, default="", nullable=False)
     source_url: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    url_titles: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     media_meta: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
 
     verdict_label: Mapped[str] = mapped_column(String(64), default="CHƯA THỂ XÁC ĐỊNH", nullable=False)
@@ -184,6 +186,11 @@ class AuditHistory(Base):
             urls_list = json.loads(self.source_url) if self.source_url else []
         except Exception:
             urls_list = []
+
+        try:
+            url_titles_list = json.loads(self.url_titles) if self.url_titles else []
+        except Exception:
+            url_titles_list = []
 
         try:
             media_list = json.loads(self.media_meta) if self.media_meta else []
@@ -221,10 +228,13 @@ class AuditHistory(Base):
             "is_public": self.is_public,
             "is_shareable": self.is_shareable,
             "group": self.group_tag,
+            "verdict_label": normalize_verdict_label(self.verdict_label),
             "query": self.query_input or self.user_prompt,
             "query_input": self.query_input or self.user_prompt,
+            "session_title": self.session_title or "",
             "raw_prompt": self.user_prompt,
             "urls": urls_list,
+            "url_titles": url_titles_list,
             "media": media_list,
             "scraped_content": self.scraped_content,
             "google_search_queries": queries_list,
@@ -262,6 +272,7 @@ class ForumPost(Base):
     attachment_url_or_base64: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     scraped_content: Mapped[str] = mapped_column(Text, default="", nullable=False)
     source_url: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    url_titles: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
 
     verdict_label: Mapped[str] = mapped_column(String(64), default="BÀI ĐĂNG CỘNG ĐỒNG", nullable=False)
     confidence_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
@@ -303,6 +314,11 @@ class ForumPost(Base):
             urls_list = json.loads(self.source_url) if self.source_url else []
         except Exception:
             urls_list = []
+
+        try:
+            url_titles_list = json.loads(self.url_titles) if self.url_titles else []
+        except Exception:
+            url_titles_list = []
 
         try:
             media_list = json.loads(self.attachment_url_or_base64) if self.attachment_url_or_base64 else []
@@ -348,6 +364,7 @@ class ForumPost(Base):
             "query_input": self.content,
             "raw_prompt": self.content,
             "urls": urls_list,
+            "url_titles": url_titles_list,
             "media": media_list,
             "scraped_content": self.scraped_content,
             "google_search_queries": queries_list,

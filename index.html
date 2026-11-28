@@ -1632,6 +1632,8 @@
         .markdown-body code { font-family: 'JetBrains Mono', monospace; background: var(--code-bg); padding: 2px 5px; border-radius: 5px; font-size: 0.85em; color: var(--code-text); }
         .markdown-body a { color: var(--accent-cyan); text-decoration: none; font-weight: 600; }
         .markdown-body a:hover { text-decoration: underline; }
+        .markdown-body a.inline-source-link, .followup-msg-ai a.inline-source-link { color: var(--accent-cyan); font-weight: 700; text-decoration: none; text-shadow: 0 0 8px rgba(34, 211, 238, 0.18); }
+        .markdown-body a.inline-source-link:hover, .followup-msg-ai a.inline-source-link:hover { text-decoration: underline; cursor: pointer; }
 
         .message { display: flex; flex-direction: column; gap: 6px; max-width: 100%; animation: slideUpFade 0.3s cubic-bezier(0.16, 1, 0.3, 1); }
         .user-msg { align-self: flex-end; max-width: 85%; min-width: 240px; position: relative; }
@@ -1806,47 +1808,6 @@
         .user-edit-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
         .user-edit-btn-cancel { background: rgba(255, 255, 255, 0.16); border: 1px solid rgba(255, 255, 255, 0.3); color: #ffffff; padding: 5px 12px; border-radius: 6px; font-size: 0.78rem; font-weight: 700; cursor: pointer; }
         .user-edit-btn-submit { background: #10b981; border: none; color: #ffffff; padding: 5px 14px; border-radius: 6px; font-size: 0.78rem; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
-
-        /* ==============================================================================
-           SECTION 15: AUDIO FORENSICS BADGE & TRANSCRIPT BOX
-           ============================================================================== */
-        .audio-forensic-badge {
-            display: inline-flex; align-items: center; gap: 6px;
-            padding: 4px 10px; border-radius: 8px;
-            font-size: 0.74rem; font-weight: 700;
-            background: var(--audio-badge-bg);
-            border: 1px solid var(--audio-badge-border);
-            color: var(--audio-badge-color);
-            letter-spacing: 0.2px;
-            white-space: nowrap;
-        }
-        .audio-forensic-badge.risk-natural { background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.4); color: #10b981; }
-        .audio-forensic-badge.risk-low { background: rgba(6, 182, 212, 0.14); border-color: rgba(6, 182, 212, 0.4); color: #06b6d4; }
-        .audio-forensic-badge.risk-medium { background: rgba(245, 158, 11, 0.16); border-color: rgba(245, 158, 11, 0.45); color: #f59e0b; }
-        .audio-forensic-badge.risk-high { background: rgba(239, 68, 68, 0.16); border-color: rgba(239, 68, 68, 0.5); color: #ef4444; }
-        .audio-forensic-badge.risk-unknown { background: rgba(148, 163, 184, 0.14); border-color: rgba(148, 163, 184, 0.4); color: #94a3b8; }
-
-        .audio-transcript-box {
-            background: var(--accordion-content-bg);
-            border: 1px solid var(--border);
-            border-radius: 10px;
-            padding: 10px 14px;
-            font-size: 0.82rem;
-            line-height: 1.55;
-            color: var(--text-primary);
-            margin-top: 6px;
-            max-height: 180px;
-            overflow-y: auto;
-            font-style: italic;
-            white-space: normal;
-            word-break: break-word;
-        }
-        .audio-transcript-box::before {
-            content: '🎙️ Bản gỡ băng lời thoại: ';
-            font-weight: 700;
-            color: var(--audio-badge-color);
-            font-style: normal;
-        }
 
         /* ==============================================================================
            SECTION 16: SOURCES ACCORDION
@@ -2352,6 +2313,13 @@
             white-space: pre-wrap;
             word-break: break-word;
             font-weight: 600;
+        }
+        .history-session-title {
+            margin-top: 10px;
+            color: var(--text-primary);
+            font-size: 0.95rem;
+            font-weight: 750;
+            line-height: 1.4;
         }
         :root[data-theme="dark"] .history-query-quote { background: rgba(255, 255, 255, 0.03); }
         .history-query-quote .user-link-card {
@@ -6267,7 +6235,7 @@
                     <button type="button" class="icon-btn" title="Chụp ảnh trực tiếp từ Camera" onclick="openCamera()" aria-label="Chụp ảnh từ camera">
                         <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h3l2-3h6l2 3h3a2 2 0 0 1 2 2v10H2V9a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="4"/></svg>
                     </button>
-                    <input type="file" id="fileInput" multiple accept="image/*,video/*,audio/*,.pdf,.docx,.doc,.xlsx,.xls,.txt,.csv" style="display:none" onchange="filesSelected(event)">
+                    <input type="file" id="fileInput" multiple accept="image/*,video/*,audio/wav,audio/mpeg,.wav,.mp3,.pdf,.docx,.doc,.xlsx,.xls,.txt,.csv" style="display:none" onchange="filesSelected(event)">
                 </div>
                 <button type="button" class="send-btn" id="sendActionBtn" onclick="send()">
                     <span>Kiểm Duyệt</span> <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4 20-7ZM22 2 11 13"/></svg>
@@ -6656,7 +6624,7 @@
                     <p><strong>Cross-Modal Pipeline:</strong> Video được phân tách Keyframes (timestamp) + Audio demux + STT timestamped.</p>
                     <p><strong>AI Lifecycle State Machine:</strong> Đồng bộ trạng thái PROCESSING / COMPLETED / ERROR / STOPPED / CANCELLED giữa client và backend.</p>
                     <p><strong>AI Semaphore Cooldown:</strong> Single-flight lock + 2.5s cooldown + Retry Exponential Backoff.</p>
-                    <p><strong>Strict Image MIME Whitelist:</strong> Chỉ ảnh JPEG/PNG/WebP/GIF/BMP được gửi vào Gemma Vision.</p>
+                    <p><strong>Strict Image MIME Whitelist:</strong> Chỉ ảnh JPEG/PNG/WebP/GIF/BMP được gửi tới mô hình đa phương thức.</p>
                 </div>
             </div>
         </div>
@@ -7072,19 +7040,6 @@
                     <div class="form-group">
                         <label for="cfgMaxUrlWords">GIỚI HẠN TỪ URL</label>
                         <input type="number" id="cfgMaxUrlWords" class="form-control">
-                    </div>
-                </div>
-                <div class="settings-grid-2" style="margin-top:8px;">
-                    <div class="form-group">
-                        <label for="cfgMaxAudioWords">GIỚI HẠN TỪ AUDIO TRANSCRIPT</label>
-                        <input type="number" id="cfgMaxAudioWords" class="form-control" placeholder="3500">
-                    </div>
-                    <div class="form-group">
-                        <label for="cfgAudioLanguage">NGÔN NGỮ GỠ BĂNG ÂM THANH</label>
-                        <select id="cfgAudioLanguage" class="form-control">
-                            <option value="vi-VN">Tiếng Việt (vi-VN)</option>
-                            <option value="en-US">Tiếng Anh (en-US)</option>
-                        </select>
                     </div>
                 </div>
             </div>

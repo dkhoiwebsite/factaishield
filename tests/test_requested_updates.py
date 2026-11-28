@@ -1,0 +1,761 @@
+import asyncio
+import json
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import config
+import core
+import main
+import auth
+
+
+class FollowupSourceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_followup_accepts_sources_without_optional_metadata(self):
+        source = {
+            "index": 1,
+            "title": "Bài viết kiểm chứng",
+            "uri": "https://example.com/claim",
+            "domain": "example.com",
+            "domain_class": "GENERAL_WEB",
+        }
+        client = SimpleNamespace(close=AsyncMock())
+        stream_messages = []
+        stream_models = []
+        stream_options = []
+
+        async def empty_stream(_client, model_name, messages, **kwargs):
+            stream_models.append(model_name)
+            stream_messages.extend(messages)
+            stream_options.append(kwargs)
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(
+                content="Theo nguồn, dữ kiện đã được đối chiếu.",
+                reasoning="Let's craft the thinking trace in English.",
+                reasoning_content="draft report should not be streamed",
+            ))])
+
+        with (
+            patch.object(core, "create_openrouter_client", return_value=client),
+            patch.object(core, "_legacy_completion_stream_retry", new=empty_stream),
+        ):
+            chunks = [
+                chunk async for chunk in core.followup_ai_engine(
+                    report_id="report-1",
+                    question="Giải thích kết luận trong báo cáo này",
+                    report_context="Báo cáo gốc",
+                    original_query="Tuyên bố gốc",
+                    original_sources=[source],
+                    user_settings={"api_key": "test-key"},
+                )
+            ]
+
+        stream_output = "".join(chunks)
+        normalized = core._normalize_source_metadata(source)
+        expected_hash = core.hashlib.sha256(
+            "https://example.com/claim\nBài viết kiểm chứng\n".encode("utf-8")
+        ).hexdigest()
+        self.assertEqual(normalized["content_hash"], expected_hash)
+        self.assertTrue(any("https://example.com/claim" in chunk for chunk in chunks))
+        self.assertFalse(any("KeyError" in chunk for chunk in chunks))
+        self.assertNotIn("thinking trace", stream_output)
+        self.assertNotIn("draft report", stream_output)
+        self.assertNotIn("---THINKING_END---", stream_output)
+        self.assertEqual(stream_models, [config.OPENROUTER_MODEL])
+        self.assertEqual(stream_options[0]["max_tokens"], 3072)
+        self.assertEqual(
+            stream_options[0]["extra_body"],
+            {},
+        )
+        registered = core._register_agent_sources([], [source.copy()], 5)
+        self.assertTrue(registered[0]["content_hash"])
+        evidence = core._format_agent_evidence_for_model(
+            {}, [source], core.datetime.datetime.now().astimezone()
+        )
+        self.assertIn("https://example.com/claim", evidence)
+        serialized = core._serialize_sources_json([source], 5)
+        self.assertIn("https://example.com/claim", serialized)
+        self.assertIn("[Nguồn 1]", str(stream_messages))
+        self.assertNotIn("[Nguồn #1]", str(stream_messages))
+        source_json = json.loads(
+            stream_output.split("---SOURCES_JSON---\n", 1)[1]
+        )
+        self.assertEqual(source_json[0]["index"], 1)
+        client.close.assert_awaited_once()
+
+    async def test_primary_report_citation_index_matches_sources_json(self):
+        client = SimpleNamespace(close=AsyncMock())
+        normalized = {
+            "contents": [
+                {"type": "text", "text": "Tuyên bố"},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/jpeg;base64,abc"},
+                },
+            ],
+            "text": "Tuyên bố",
+            "documents": [],
+            "urls": [],
+            "media_meta": [],
+        }
+        plan = {
+            "decision": "allow",
+            "category": "",
+            "is_checkable": True,
+            "agent_query": "Kiểm chứng tuyên bố",
+            "atomic_claims": ["Tuyên bố"],
+            "is_time_sensitive": False,
+            "media_observation": None,
+        }
+        agent_result = {
+            "run_id": "run-1",
+            "structured": {"verification_status": "verified"},
+            "text": "",
+            "grounding": [{
+                "field": "claim",
+                "citations": [{
+                    "title": "Nguồn kiểm chứng",
+                    "url": "https://example.com/source",
+                }],
+            }],
+        }
+        report_messages = []
+        stream_options = []
+
+        async def report_stream(_client, model, messages, **kwargs):
+            self.assertEqual(model, config.OPENROUTER_MODEL)
+            report_messages.extend(messages)
+            stream_options.append(kwargs)
+            delta = SimpleNamespace(
+                content=(
+                    "---THINKING_END---\n"
+                    "# 🛡️ BÁO CÁO KIỂM DUYỆT THÔNG TIN\n"
+                    "Thông tin đã đối chiếu [Nguồn 1] "
+                    "---THINKING_END------THINKING_END---\n"
+                    "> - **Thang điểm độ tin cậy:** ⭐ **8/10**\n"
+                ),
+                reasoning="Let's craft the thinking trace and duplicate report in English.",
+            )
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=delta)])
+
+        with (
+            patch.object(core, "create_openrouter_client", return_value=client),
+            patch.object(
+                core, "normalize_input_data", new=AsyncMock(return_value=normalized)
+            ),
+            patch.object(
+                core, "gatekeeper_and_planning", new=AsyncMock(return_value=plan)
+            ),
+            patch.object(
+                core.exa_search, "run_exa_agent",
+                new=AsyncMock(return_value=agent_result),
+            ),
+            patch.object(core, "_legacy_completion_stream_retry", new=report_stream),
+        ):
+            output = "".join([
+                chunk async for chunk in core.ai_engine(
+                    contents=normalized["contents"],
+                    raw_prompt="Tuyên bố",
+                    media_meta=[{"type": "video"}],
+                    user_settings={
+                        "api_key": "test-key",
+                        "exa_api_key": "test-exa-key",
+                        "reasoning_enabled": True,
+                        "temperature": 0.7,
+                    },
+                )
+            ])
+
+        sources = json.loads(output.split("---SOURCES_JSON---\n", 1)[1])
+        self.assertIn("[Nguồn 1]", output)
+        self.assertEqual(sources[0]["index"], 1)
+        self.assertEqual(sources[0]["url"], "https://example.com/source")
+        self.assertNotIn("[Nguồn #1]", output)
+        self.assertIn("thẻ riêng [Nguồn N]", report_messages[0]["content"])
+        self.assertNotIn("[Nguồn #N]", report_messages[0]["content"])
+        self.assertNotIn("thinking trace", output)
+        self.assertEqual(output.count("---THINKING_START---"), 1)
+        self.assertEqual(output.count("---THINKING_END---"), 1)
+        self.assertEqual(output.count("# 🛡️ BÁO CÁO"), 1)
+        self.assertLess(
+            output.index("---THINKING_END---"),
+            output.index("# 🛡️ BÁO CÁO"),
+        )
+        self.assertEqual(stream_options[0]["max_tokens"], 3072)
+        self.assertEqual(stream_options[0]["temperature"], 0.7)
+        self.assertEqual(
+            stream_options[0]["extra_body"],
+            {"reasoning": {"enabled": True, "exclude": True}},
+        )
+        self.assertIn(
+            "Viết thẳng báo cáo Markdown 5 mục",
+            report_messages[0]["content"],
+        )
+        self.assertIn(
+            "hồ sơ âm học (acoustic profile)",
+            report_messages[0]["content"],
+        )
+        self.assertNotIn(
+            "Ứng dụng không cung cấp transcript",
+            report_messages[0]["content"],
+        )
+        client.close.assert_awaited_once()
+
+
+class ClaimPolarityTests(unittest.TestCase):
+    def test_gemma_video_policy_discloses_sampling_and_local_audio_processing(self):
+        policy = config.AUDIO_VIDEO_ANALYSIS_POLICY.lower()
+        self.assertIn("không bao phủ mọi frame", policy)
+        self.assertIn("không nghe trực tiếp âm thanh gốc", policy)
+        self.assertIn("hồ sơ âm học", policy)
+        self.assertIn("tín hiệu hỗ trợ", policy)
+
+    def test_score_normalization_preserves_claim_verdict_ranges(self):
+        ai_claim = (
+            "> - **Kết luận chung:** 🟢 [ĐÚNG]\n"
+            "> - **Thang điểm độ tin cậy:** ⭐ **1/10**"
+        )
+        real_claim = (
+            "> - **Kết luận chung:** 🔴 [SAI]\n"
+            "> - **Thang điểm độ tin cậy:** ⭐ **8/10**"
+        )
+        normalized_ai_claim = core.normalize_report_scores(ai_claim)
+        normalized_real_claim = core.normalize_report_scores(real_claim)
+        self.assertEqual(core.extract_verdict_and_score(normalized_ai_claim)["verdict"], "ĐÚNG")
+        self.assertEqual(core.extract_verdict_and_score(normalized_ai_claim)["score"], 7)
+        self.assertEqual(core.extract_verdict_and_score(normalized_real_claim)["verdict"], "SAI")
+        self.assertEqual(core.extract_verdict_and_score(normalized_real_claim)["score"], 2)
+
+    def test_custom_prompt_and_other_saved_settings_are_preserved(self):
+        effective = config.get_effective_config({
+            "system_prompt": "Prompt cũ",
+            "api_key": "saved-key",
+            "model": "saved-model",
+            "max_prompt_words": 1234,
+            "exa_agent_timeout_seconds": 321,
+            "exa_max_results": 11,
+            "exa_include_domains": "example.com",
+            "exa_exclude_domains": "bad.example",
+        })
+        self.assertEqual(effective["system_prompt"], "Prompt cũ")
+        self.assertEqual(effective["api_key"], "saved-key")
+        self.assertEqual(effective["model"], "saved-model")
+        self.assertEqual(effective["max_prompt_words"], 1234)
+        self.assertEqual(effective["exa_agent_timeout_seconds"], 321)
+        self.assertEqual(effective["exa_max_results"], 11)
+        self.assertEqual(effective["exa_include_domains"], "example.com")
+        self.assertEqual(effective["exa_exclude_domains"], "bad.example")
+        self.assertEqual(effective["reasoning_enabled"], config.DEFAULT_REASONING_ENABLED)
+        self.assertEqual(effective["temperature"], config.DEFAULT_TEMPERATURE)
+
+    def test_inline_source_citation_does_not_confuse_verdict_score(self):
+        report = (
+            "🟢 [ĐÚNG]\n"
+            "Đây là video AI theo bằng chứng [Nguồn 1].\n"
+            "Thang điểm độ tin cậy: 8/10"
+        )
+        result = core.extract_verdict_and_score(core.normalize_report_scores(report))
+        self.assertEqual(result["verdict"], "ĐÚNG")
+        self.assertGreaterEqual(result["score"], 7)
+        self.assertLessEqual(result["score"], 10)
+
+    def test_source_citation_labels_match_source_json_indices(self):
+        sources = [
+            {"index": 1, "url": "https://example.com/one", "title": "Một"},
+            {"index": 2, "url": "https://example.com/two", "title": "Hai"},
+        ]
+        evidence = core._format_agent_evidence_for_model(
+            {}, sources, core.datetime.datetime.now().astimezone()
+        )
+        serialized = core._serialize_sources_json(sources, 5)
+        source_json = json.loads(serialized.split("---SOURCES_JSON---\n", 1)[1])
+        self.assertIn("[Nguồn 1]", evidence)
+        self.assertIn("[Nguồn 2]", evidence)
+        self.assertNotIn("[Nguồn #", evidence)
+        self.assertEqual([source["index"] for source in source_json], [1, 2])
+
+
+class VideoGatekeeperTests(unittest.IsolatedAsyncioTestCase):
+    async def test_gatekeeper_receives_only_processed_video_evidence(self):
+        plan_json = json.dumps({
+            "decision": "allow",
+            "category": None,
+            "is_checkable": True,
+            "reason": "",
+            "agent_query": "",
+            "atomic_claims": [],
+            "is_time_sensitive": False,
+            "media_observation": {
+                "scene_description": "Một người phát biểu tại bục.",
+                "ocr_text": "Logo trên phông nền.",
+                "visual_irregularities": [],
+            },
+        })
+        response = SimpleNamespace(choices=[
+            SimpleNamespace(message=SimpleNamespace(content=plan_json))
+        ])
+        create = AsyncMock(return_value=response)
+        client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(create=create)
+            )
+        )
+
+        result = await core.gatekeeper_and_planning(
+            client,
+            config.OPENROUTER_MODEL,
+            [
+                {"type": "text", "text": "Bản gỡ băng lời thoại: phát biểu"},
+                {"type": "text", "text": "[ẢNH KEYFRAME #1 - 00:00]"},
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,abc"}},
+            ],
+            "đây là video AI",
+            media_meta=[{"type": "video"}],
+        )
+
+        instructions = create.await_args.kwargs["messages"][0]["content"]
+        self.assertIn("chỉ sử dụng những phần thực sự được cung cấp", instructions)
+        self.assertEqual(create.await_args.kwargs["model"], config.OPENROUTER_MODEL)
+        self.assertEqual(create.await_args.kwargs["max_tokens"], 800)
+        self.assertEqual(create.await_args.kwargs["temperature"], 0.1)
+        self.assertEqual(create.await_args.kwargs["extra_body"], {})
+        planning_content = create.await_args.kwargs["messages"][1]["content"]
+        self.assertNotIn("video_url", str(planning_content))
+        self.assertIn("đã được xử lý", str(planning_content))
+        self.assertIsNotNone(result["media_observation"])
+        self.assertNotIn("session_title", result)
+
+    async def test_gatekeeper_retries_without_unsupported_reasoning_setting(self):
+        plan_json = json.dumps({
+            "decision": "allow",
+            "category": None,
+            "is_checkable": False,
+            "reason": "Không có tuyên bố cần kiểm chứng.",
+            "agent_query": "",
+            "atomic_claims": [],
+            "is_time_sensitive": False,
+            "media_observation": {},
+        })
+        response = SimpleNamespace(choices=[
+            SimpleNamespace(message=SimpleNamespace(content=plan_json))
+        ])
+        create = AsyncMock(side_effect=[
+            RuntimeError("reasoning cannot be disabled"),
+            response,
+        ])
+        client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(create=create)
+            )
+        )
+
+        result = await core.gatekeeper_and_planning(
+            client,
+            config.DEFAULT_MODEL,
+            [{"type": "text", "text": "Xin chào"}],
+            "Xin chào",
+        )
+
+        self.assertEqual(result["decision"], "allow")
+        first_call, retry_call = create.await_args_list
+        self.assertEqual(first_call.kwargs["extra_body"], {})
+        self.assertEqual(
+            retry_call.kwargs["extra_body"],
+            {"reasoning": {"effort": "minimal", "exclude": True}},
+        )
+
+
+class LocalMediaRoutingTests(unittest.TestCase):
+    def test_audio_upload_uses_local_transcript_and_profile(self):
+        with patch.object(
+            main.audio_transcriber,
+            "process_audio_input_with_timestamps",
+            return_value=("recognized words", [], "acoustic profile", {}),
+        ):
+            content, transcript = main.process_uploaded_file(
+                "recording.wav", b"audio-content", "audio/wav"
+            )
+
+        self.assertEqual(transcript, "recognized words")
+        self.assertEqual(len(content), 1)
+        self.assertEqual(content[0]["type"], "text")
+        self.assertIn("recognized words", content[0]["text"])
+        self.assertIn("acoustic profile", content[0]["text"])
+
+    def test_video_upload_sends_sampled_frames_with_local_audio_text(self):
+        keyframes = [
+            {
+                "bytes": b"jpeg-frame",
+                "timestamp_sec": float(index * 2),
+                "timestamp_str": f"00:{index * 2:02d}",
+                "frame_index": index,
+            }
+            for index in range(16)
+        ]
+        with (
+            patch.object(main, "extract_video_keyframes_with_timestamps", return_value=keyframes),
+            patch.object(main.audio_transcriber, "extract_audio_from_video_ffmpeg", return_value=b"wav"),
+            patch.object(
+                main.audio_transcriber,
+                "process_audio_input_with_timestamps",
+                return_value=("spoken words", [{"start": 0, "end": 1, "text": "spoken words"}], "profile", {}),
+            ),
+            patch.object(
+                main.audio_transcriber,
+                "generate_timestamped_transcript_text",
+                return_value="[00:00 -> 00:01] spoken words",
+            ),
+        ):
+            content, transcript = main.process_uploaded_file(
+                "clip.mp4", b"video-content", "video/mp4"
+            )
+
+        images = [item for item in content if item.get("type") == "image_url"]
+        self.assertEqual(len(images), 16)
+        self.assertTrue(all(item.get("type") != "video_url" for item in content))
+        self.assertIn("Số keyframe trích xuất: 16", content[0]["text"])
+        self.assertIn("spoken words", str(content))
+        self.assertEqual(transcript, "spoken words")
+
+
+class SingleModelAndVietnameseOutputTests(unittest.IsolatedAsyncioTestCase):
+    def test_saved_legacy_models_migrate_to_gemma_and_custom_prompts_are_preserved(self):
+        legacy_models = (
+            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:paid",
+            "google/gemma-4-26b-a4b-it",
+            "gemma-4-26b-a4b-it",
+            "google/gemma-4-26b-a4b-it:free",
+            "",
+        )
+        for saved_model in legacy_models:
+            user = SimpleNamespace(
+                get_settings=lambda model=saved_model: {
+                    "model": model,
+                    "max_files": 3,
+                },
+                openrouter_api_key="",
+                exa_api_key="",
+            )
+            with (
+                self.subTest(model=saved_model),
+                patch.object(auth, "get_user_by_id", return_value=user),
+                patch.object(auth, "decrypt_secret", return_value=""),
+            ):
+                settings = auth.get_user_effective_settings(object(), "user-1")
+                self.assertEqual(settings["model"], config.OPENROUTER_MODEL)
+                self.assertEqual(settings["max_files"], 3)
+
+        self.assertEqual(config.OPENROUTER_MODEL, config.DEFAULT_MODEL)
+        settings = config.get_effective_config({
+            "model": "google/gemma-4-26b-a4b-it",
+            "system_prompt": "Prompt cũ",
+            "api_key": "user-key",
+            "exa_api_key": "exa-key",
+            "exa_max_results": 9,
+        })
+        self.assertEqual(settings["model"], config.OPENROUTER_MODEL)
+        self.assertEqual(settings["api_key"], "user-key")
+        self.assertEqual(settings["exa_api_key"], "exa-key")
+        self.assertEqual(settings["exa_max_results"], 9)
+        self.assertEqual(settings["system_prompt"], "Prompt cũ")
+
+    def test_valid_custom_model_is_preserved(self):
+        custom_model = "anthropic/claude-3.7-sonnet"
+        user = SimpleNamespace(
+            get_settings=lambda: {"model": custom_model},
+            openrouter_api_key="",
+            exa_api_key="",
+        )
+        with (
+            patch.object(auth, "get_user_by_id", return_value=user),
+            patch.object(auth, "decrypt_secret", return_value=""),
+        ):
+            settings = auth.get_user_effective_settings(object(), "user-1")
+
+        self.assertEqual(settings["model"], custom_model)
+        self.assertEqual(
+            config.get_effective_config({"model": custom_model})["model"],
+            custom_model,
+        )
+
+    def test_exa_evidence_is_labeled_in_vietnamese(self):
+        evidence = core._format_agent_evidence_for_model(
+            {
+                "structured": {
+                    "claim_target": "Ông A giữ chức vụ B",
+                    "as_of_date": "2026-11-28",
+                    "verification_status": "supported",
+                    "current_fact_summary": "Nguồn chính thức xác nhận.",
+                    "historical_context": "Trước đây có thay đổi.",
+                    "claim_checks": [{
+                        "sub_claim": "Ông A đang giữ chức vụ B",
+                        "finding": "Nguồn xác nhận điều này.",
+                        "status": "partial_mismatch",
+                        "effective_date": "2026-01-01",
+                        "wording_notes": "Prompt dùng phạm vi rộng hơn.",
+                    }],
+                    "limitations": ["Chưa có nguồn độc lập thứ hai."],
+                },
+            },
+            [{
+                "index": 1,
+                "title": "Bài viết kiểm chứng",
+                "url": "https://example.com/fact",
+                "domain_class": "GENERAL_WEB",
+            }],
+            core.datetime.datetime(2026, 11, 28, tzinfo=core.datetime.timezone.utc),
+        )
+        self.assertIn("Trạng thái xác minh: Được xác nhận", evidence)
+        self.assertIn("Lệch câu chữ hoặc phạm vi", evidence)
+        self.assertIn("Danh sách nguồn đối chiếu", evidence)
+        self.assertIn("[Nguồn 1]", evidence)
+        for internal_label in (
+            "verification_status",
+            "claim_target",
+            "current_fact_summary",
+            "claim_checks",
+            "partial_mismatch",
+            "grounding",
+        ):
+            self.assertNotIn(internal_label, evidence)
+
+    def test_cjk_filter_translates_leaks_and_preserves_input_quotes(self):
+        output_filter = core.VietnameseCJKOutputFilter([
+            "Trích dẫn nguyên văn: 断言",
+        ])
+        chunks = [
+            output_filter.feed("Trích dẫn: 断"),
+            output_filter.feed("言; model sinh 判断 và 事实."),
+            output_filter.feed(" Ký tự lạc 中"),
+            output_filter.flush(),
+        ]
+        self.assertEqual(
+            "".join(chunks),
+            "Trích dẫn: 断言; model sinh nhận định và sự thật. Ký tự lạc ",
+        )
+
+    def test_credit_error_explains_free_slug_and_token_budget(self):
+        message = core.format_friendly_ai_error(RuntimeError("HTTP 402"))
+        self.assertIn(":free", message)
+        self.assertIn("credit", message)
+        self.assertIn("max_tokens", message)
+
+    async def test_stream_requests_are_bounded_and_disable_reasoning(self):
+        async def response_stream():
+            yield SimpleNamespace(choices=[])
+
+        create = AsyncMock(return_value=response_stream())
+        client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(create=create)
+            )
+        )
+        chunks = [
+            chunk async for chunk in core._legacy_completion_stream_retry(
+                client,
+                "google/gemma-4-26b-a4b-it",
+                [],
+                max_tokens=5000,
+                max_retries=1,
+            )
+        ]
+        self.assertEqual(len(chunks), 1)
+        kwargs = create.await_args.kwargs
+        self.assertEqual(kwargs["model"], config.OPENROUTER_MODEL)
+        self.assertEqual(kwargs["max_tokens"], 3500)
+        self.assertEqual(kwargs["temperature"], 0.2)
+        self.assertEqual(
+            kwargs["extra_body"],
+            {},
+        )
+
+    async def test_stream_retries_without_unsupported_reasoning_parameters(self):
+        async def response_stream():
+            yield SimpleNamespace(choices=[])
+
+        create = AsyncMock(side_effect=[
+            RuntimeError("unsupported extra_body reasoning parameter"),
+            response_stream(),
+        ])
+        client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(create=create)
+            )
+        )
+        _ = [
+            chunk async for chunk in core._legacy_completion_stream_retry(
+                client,
+                config.OPENROUTER_MODEL,
+                [],
+                max_retries=1,
+            )
+        ]
+        first_call, retry_call = create.await_args_list
+        self.assertIn("extra_body", first_call.kwargs)
+        self.assertNotIn("extra_body", retry_call.kwargs)
+        self.assertEqual(retry_call.kwargs["max_tokens"], 3072)
+
+
+class HistoryTitleAndUrlPreviewTests(unittest.TestCase):
+    def test_short_history_terms_ignore_boilerplate_substrings(self):
+        records = [
+            {
+                "id": "noise",
+                "query": "Tin bài khác",
+                "raw_prompt": "Nội dung tải về bị sai",
+                "report_summary": "FACTAI SHIELD — BÁO CÁO KIỂM DUYỆT THÔNG TIN",
+                "full_report": (
+                    "# FACTAI SHIELD\n"
+                    "BÁO CÁO KIỂM DUYỆT THÔNG TIN\n"
+                    "Thông tin tải về có thể sai.\n"
+                    "---THINKING_START---\nCó nhắc đến AI ở đây.\n"
+                    "---THINKING_END---\n"
+                    "---SOURCES_JSON---\n[{\"title\":\"AI source\"}]"
+                ),
+                "media": [],
+                "urls": [],
+            },
+            {
+                "id": "hit",
+                "session_title": "Kiểm chứng video AI Jensen Huang",
+                "query": "Đoạn phát biểu tại sự kiện",
+                "raw_prompt": "Đây là video AI",
+                "report_summary": "Có phân tích video.",
+                "full_report": "Một người phát biểu trên sân khấu.",
+                "media": [{"filename": "clip.mp4"}],
+                "urls": [],
+            },
+        ]
+        with patch.object(core, "get_user_history", return_value=records):
+            results = core.search_user_history(None, "user-1", "AI")
+        self.assertEqual([item["id"] for item in results], ["hit"])
+        forum_records = [
+            {"id": "noise", "content": "sai tải hiện tại"},
+            {"id": "hit", "content": "Tin AI đang được thảo luận"},
+        ]
+        with patch.object(core, "get_forum_posts", return_value=forum_records):
+            forum_results = core.search_forum_posts(None, "AI")
+        self.assertEqual([item["id"] for item in forum_results], ["hit"])
+
+    def test_search_ignores_ai_reports_but_matches_original_prompts(self):
+        history_items = [
+            {
+                "id": "report-only",
+                "query": "Bài đăng không có từ khóa",
+                "full_report": "Từ khóa bí mật",
+                "report_summary": "Từ khóa bí mật",
+            },
+            {
+                "id": "prompt-match",
+                "query": "Từ khóa bí mật trong prompt",
+                "full_report": "Báo cáo khác",
+            },
+        ]
+        forum_items = [
+            {
+                "id": "forum-report-only",
+                "content": "Nội dung gốc không có từ khóa",
+                "full_report": "Từ khóa bí mật",
+                "report_summary": "Từ khóa bí mật",
+            },
+            {
+                "id": "forum-prompt-match",
+                "raw_prompt": "Từ khóa bí mật trong bài đăng",
+                "full_report": "Báo cáo khác",
+            },
+        ]
+        with (
+            patch.object(core, "get_user_history", return_value=history_items),
+            patch.object(core, "get_forum_posts", return_value=forum_items),
+        ):
+            history = core.search_user_history(None, "user-1", "bí mật")
+            forum = core.search_forum_posts(None, "bí mật")
+        self.assertEqual([item["id"] for item in history], ["prompt-match"])
+        self.assertEqual([item["id"] for item in forum], ["forum-prompt-match"])
+
+    def test_fast_session_title_uses_url_topic_and_hides_raw_paths(self):
+        url = "https://vnexpress.net/nvidia-ra-mat-chip-moi-482193.html"
+        title = core.build_fast_session_title(
+            "Hãy kiểm tra giúp tôi " + url,
+            [url],
+            [],
+            [{"url": url, "title": "Nvidia ra mắt chip AI mới"}],
+        )
+        self.assertIn("Nvidia", title)
+        self.assertNotIn("https://", title)
+        self.assertNotIn("482193", title)
+
+        media_title = core.build_fast_session_title(
+            "đây là video AI",
+            [],
+            [{"type": "video", "filename": "1764212345_clip_demo.mp4"}],
+        )
+        self.assertIn("video", media_title.lower())
+        self.assertNotIn("1764212345", media_title)
+        self.assertNotIn("\\", media_title)
+
+    def test_fast_session_title_prefers_clean_text_then_sanitizes_file_only(self):
+        text_title = core.build_fast_session_title(
+            "Kiểm tra giúp tôi thông tin ông Jensen Huang không còn làm CEO NVIDIA nữa "
+            "/uploads/1764123456_video_demo.mp4",
+            media_meta=[{
+                "type": "video",
+                "filename": "/uploads/1764123456_video_demo.mp4",
+            }],
+        )
+        self.assertEqual(
+            text_title,
+            "Ông Jensen Huang không còn làm CEO NVIDIA nữa",
+        )
+        file_title = core.build_fast_session_title(
+            "",
+            media_meta=[{
+                "type": "video",
+                "filename": "/uploads/1764123456_video_demo.mp4",
+            }],
+        )
+        self.assertEqual(file_title, "Video: video_demo.mp4")
+
+    def test_url_preview_extracts_title_and_rejects_private_hosts(self):
+        url = "https://example.com/nvidia-chip"
+        html = (
+            '<html><head><meta property="og:title" content="Nvidia ra mắt chip mới">'
+            "<title>Tiêu đề dự phòng</title></head></html>"
+        ).encode()
+
+        class FakeResponse:
+            headers = {"Content-Type": "text/html; charset=utf-8"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self, size):
+                self.asserted_size = size
+                return html[:size]
+
+        opener = SimpleNamespace(open=lambda *_args, **_kwargs: FakeResponse())
+        with (
+            patch.object(core, "_is_public_preview_host", return_value=True),
+            patch.object(core, "build_opener", return_value=opener),
+        ):
+            self.assertEqual(core.fetch_url_preview_title(url), "Nvidia ra mắt chip mới")
+
+        with (
+            patch.object(core, "_is_public_preview_host", return_value=False),
+            patch.object(core, "build_opener") as open_mock,
+        ):
+            with self.assertRaises(ValueError):
+                core.fetch_url_preview_title("http://127.0.0.1/admin")
+            open_mock.assert_not_called()
+
+    def test_gemma_reasoning_and_temperature_defaults_are_safe(self):
+        effective = config.get_effective_config()
+        self.assertFalse(effective["reasoning_enabled"])
+        self.assertEqual(effective["temperature"], 0.2)
+
+
+if __name__ == "__main__":
+    unittest.main()

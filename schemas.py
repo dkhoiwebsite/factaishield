@@ -167,8 +167,6 @@ class ConfigRequest(BaseModel):
     max_prompt_words: int = 3500
     max_files: int = 5
     max_url_words: int = 3500
-    max_audio_words: int = 3500
-    audio_transcription_language: str = "vi-VN"
     exa_agent_effort: Literal[
         "minimal", "low", "medium", "high", "xhigh", "auto"
     ] = config.DEFAULT_EXA_AGENT_EFFORT
@@ -265,6 +263,8 @@ class FollowupRequest(BaseModel):
     report_id: str
     question: str
     report_context: str = ""
+    original_query: str = ""
+    original_sources: List[Dict[str, Any]] = Field(default_factory=list)
     previous_run_id: Optional[str] = None
 
 
@@ -345,70 +345,7 @@ class VerificationReportResponse(BaseModel):
 
 
 # ------------------------------------------------------------------------------
-# 6. SCHEMAS ACOUSTIC FORENSICS & SPEECH-TO-TEXT
-#    [VẤN ĐỀ 1] Mở rộng cho Soundscape & Non-Verbal Forensics
-# ------------------------------------------------------------------------------
-
-AudioRiskLevelType = Literal[
-    "NATURAL_LIKELY",
-    "LOW_RISK_MILD_ANOMALY",
-    "MEDIUM_RISK_SUSPICIOUS",
-    "HIGH_RISK_DEEPFAKE",
-    "UNKNOWN"
-]
-
-
-class AudioForensicMetrics(BaseModel):
-    duration_seconds: float = 0.0
-    sample_rate: int = 16000
-    channels: int = 1
-    sample_width: int = 2
-    rms_energy: float = 0.0
-    peak_amplitude: float = 0.0
-    dynamic_range_db: float = 0.0
-    silence_ratio: float = 0.0
-    cadence_coefficient: float = 0.0
-    clipping_ratio: float = 0.0
-    zero_crossing_rate: float = 0.0
-    spectral_centroid_hz: float = 0.0
-    spectral_rolloff_hz: float = 0.0
-    noise_floor_db: float = 0.0
-    breath_ratio: float = 0.0
-    pitch_mean_hz: float = 0.0
-    pitch_std_hz: float = 0.0
-    pitch_min_hz: float = 0.0
-    pitch_max_hz: float = 0.0
-    voiced_ratio: float = 0.0
-    jitter_percent: float = 0.0
-    shimmer_percent: float = 0.0
-    risk_score: float = 0.0
-    risk_level: AudioRiskLevelType = "UNKNOWN"
-    anomaly_details: List[str] = []
-
-
-class AudioForensicReport(BaseModel):
-    filename: str = ""
-    transcript: str = ""
-    transcript_language: str = "vi-VN"
-    transcript_word_count: int = 0
-    forensic_metrics: AudioForensicMetrics = Field(default_factory=AudioForensicMetrics)
-    acoustic_profile_text: str = ""
-    processing_status: str = "PENDING"
-    error_message: str = ""
-
-
-class AudioTranscriptResponse(BaseModel):
-    status: str = "success"
-    filename: str = ""
-    transcript: str = ""
-    language: str = "vi-VN"
-    word_count: int = 0
-    forensics: Optional[AudioForensicMetrics] = None
-    message: str = ""
-
-
-# ------------------------------------------------------------------------------
-# 7. SCHEMAS MỞ RỘNG MEDIA METADATA
+# 6. SCHEMAS MỞ RỘNG MEDIA METADATA
 # ------------------------------------------------------------------------------
 
 class MediaMetadataItem(BaseModel):
@@ -416,7 +353,6 @@ class MediaMetadataItem(BaseModel):
     file_url: str = ""
     filename: str = ""
     extracted_text: str = ""
-    forensics: Optional[AudioForensicMetrics] = None
 
 
 class FactCheckRequestPayload(BaseModel):
@@ -427,7 +363,7 @@ class FactCheckRequestPayload(BaseModel):
 
 
 # ------------------------------------------------------------------------------
-# 8. [VẤN ĐỀ 4] SCHEMA CHO TÁC VỤ & TRẠNG THÁI AI LIFECYCLE
+# 7. [VẤN ĐỀ 4] SCHEMA CHO TÁC VỤ & TRẠNG THÁI AI LIFECYCLE
 # ------------------------------------------------------------------------------
 
 class TaskStatusResponse(BaseModel):

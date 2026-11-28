@@ -10,7 +10,7 @@ FactAI Shield là ứng dụng hỗ trợ thẩm định tuyên bố, đối chi
 
 ### BENTO_FEATURE_2_TITLE: Phân tích dữ liệu đa phương thức
 ### BENTO_FEATURE_2_SUMMARY: Tiếp nhận văn bản, ảnh, video, âm thanh và một số tài liệu để hỗ trợ đối chiếu.
-### BENTO_FEATURE_2_DETAILS: Ảnh được chuẩn hóa hướng EXIF, thu nhỏ trước khi gửi mô hình thị giác; video có thể được lấy khung hình đại diện và tách âm thanh; âm thanh được chuyển lời nói thành văn bản và phân tích một số đặc trưng âm học. Các dấu hiệu kỹ thuật chỉ là chỉ báo hỗ trợ, không tự chứng minh nội dung giả mạo.
+### BENTO_FEATURE_2_DETAILS: Ảnh được chuẩn hóa hướng EXIF, thu nhỏ trước khi gửi mô hình thị giác; video được biểu diễn bằng 16–32 keyframe có timestamp lấy mẫu đều, còn audio được xử lý thành transcript và acoustic profile cục bộ. Gemma phân tích dữ liệu đã trích xuất, không nghe trực tiếp audio. Keyframe không bao phủ từng frame và phân tích AI không thay thế giám định chuyên môn.
 
 ### BENTO_FEATURE_3_TITLE: Dấu vết toàn vẹn báo cáo
 ### BENTO_FEATURE_3_SUMMARY: Tạo mã SHA-256 cho báo cáo và cung cấp API kiểm tra lại mã băm.
@@ -24,7 +24,7 @@ Kết quả Agent và grounding phụ thuộc nguồn Exa tìm được; nội d
 
 ### Bước 1: Tiếp nhận dữ liệu
 
-Nhận câu hỏi, URL và tệp do người dùng cung cấp; tiền xử lý văn bản, ảnh, video, âm thanh hoặc tài liệu theo định dạng hỗ trợ.
+Nhận câu hỏi, URL và tệp do người dùng cung cấp; tiền xử lý văn bản, ảnh và tài liệu, đồng thời đóng gói audio/video nguyên bản theo định dạng đa phương thức được hỗ trợ.
 
 ### Bước 2: Lập kế hoạch kiểm chứng
 
@@ -32,11 +32,11 @@ Gatekeeper xem xét khả năng kiểm chứng, yêu cầu tìm kiếm và tính
 
 ### Bước 3: Xác minh với Exa Agent
 
-Backend gửi truy vấn trung lập, các luận điểm cần kiểm tra, URL người dùng cung cấp và thời điểm nhận prompt tới Exa Agent. Agent tự tìm kiếm nhiều bước, đọc trang, đối chiếu chéo và trả về kết quả có cấu trúc cùng citations grounding. URL đầu vào chỉ là đối tượng thẩm định, không tự được xem là bằng chứng độc lập.
+Backend gửi truy vấn trung lập, các luận điểm cần kiểm tra, URL người dùng cung cấp và thời điểm nhận prompt tới Exa Agent. Agent tự tìm kiếm nhiều bước, đọc trang, đối chiếu chéo và trả về kết quả có cấu trúc cùng citations grounding. URL đầu vào chỉ là đối tượng thẩm định, không tự được xem là bằng chứng độc lập. Nếu chỉ phân tích nội dung audio/video thì không chạy Exa chung chung.
 
 ### Bước 4: Tổng hợp và truy xuất nguồn
 
-OpenRouter tổng hợp nội dung, phân biệt điều đã xác minh với giới hạn bằng chứng, gắn nhãn kết luận và trả nguồn để người dùng kiểm tra.
+Model mặc định `google/gemma-4-26b-a4b-it` nhận bằng chứng Exa (nếu có), ảnh keyframe video được lấy mẫu đều từ đầu đến cuối, transcript audio có timestamp và acoustic profile. Gemma tổng hợp nội dung, phân biệt điều đã xác minh với giới hạn bằng chứng, gắn nhãn kết luận và trả nguồn để người dùng kiểm tra. Audio không được gửi để model nghe trực tiếp; keyframe là mẫu thời điểm, không đại diện cho mọi frame của video.
 
 ## 3. Lĩnh vực ứng dụng
 
