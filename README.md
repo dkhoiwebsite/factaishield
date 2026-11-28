@@ -87,7 +87,7 @@ flowchart TD
 | `instruction.md` | Hướng dẫn thao tác giao diện cho người dùng. |
 | `stats_config.json` | Các chỉ số tĩnh hiển thị trên giao diện; không phải kết quả benchmark tự xác nhận. |
 | `requirements.txt` | Các phụ thuộc ứng dụng, OpenCV và STT cục bộ; cấu hình thực tế cần đối chiếu với môi trường triển khai. |
-| `Dockerfile` / `.dockerignore` | Image Python slim cho API; loại `.env`, DB cục bộ, upload, tests và `node_modules` khỏi build context. |
+| `railpack.json` | Ép Railpack dùng Python 3.13 và chạy FastAPI với một Uvicorn worker sau Railway proxy. |
 | `package.json` | Script build frontend và dependency của quá trình đóng gói. |
 
 ### API chính
@@ -161,7 +161,9 @@ SHA-256(report_id | created_at | ai_analysis | JSON(sources_verified, sort_keys=
 
 ### Railway Free (khuyến nghị)
 
-Railway cần các phụ thuộc media mà dự án khai báo để trích keyframe và xử lý audio. Đặt các biến môi trường trên Railway (không đưa secret thật vào Git):
+Triển khai native bằng Railpack (không dùng Docker). `railpack.json` ép provider Python 3.13 để Railway không chọn nhầm Node do dự án có `package.json`; frontend production đã được đóng gói sẵn trong `static/js/app.bundle.min.js`. Start command lấy cổng từ `PORT`, bật proxy headers và chỉ chạy một worker vì task manager, rate limiter và semaphore lưu trạng thái trong RAM. Đặt `RAILPACK_DEPLOY_APT_PACKAGES=ffmpeg` trong Railway để cài FFmpeg runtime cho xử lý audio/video.
+
+Đặt các biến môi trường ứng dụng trên Railway (không đưa secret thật vào Git):
 
 ```dotenv
 FACTAI_MODEL=google/gemma-4-26b-a4b-it
@@ -176,7 +178,7 @@ TURSO_AUTH_TOKEN=<database-token>
 
 `FACTAI_VIDEO_KEYFRAMES` được giới hạn trong khoảng 16–32; `DISABLE_KEEP_ALIVE` tự tắt keep-alive trên Railway khi phát hiện `RAILWAY_ENVIRONMENT` hoặc `RAILWAY_PROJECT_ID`; chỉ đặt rõ `DISABLE_KEEP_ALIVE=false` nếu chủ động muốn bật ping. Tạo `FACTAI_SECRET_KEY` ổn định và bảo mật; thay khóa có thể khiến BYOK đã mã hóa không giải mã được. Có thể dùng `FACTAI_DB_PATH` cho SQLite thay Turso.
 
-Dockerfile lấy cổng từ `PORT` do Railway cấp, bật `--proxy-headers --forwarded-allow-ips="*"` và chạy một worker để giữ trạng thái task/semaphore in-memory nhất quán. Startup kiểm tra `SELECT 1` và dừng nếu kết nối hoặc auto-migration thất bại; không bỏ qua lỗi schema.
+Startup kiểm tra `SELECT 1` và dừng nếu kết nối Turso/SQLite hoặc auto-migration thất bại; không bỏ qua lỗi schema. Khi dùng Turso, cung cấp cả `TURSO_DATABASE_URL` và `TURSO_AUTH_TOKEN`; giữ token, API keys và `FACTAI_SECRET_KEY` trong Railway Variables, không commit vào repository.
 
 ## 6. Giới hạn, đánh giá và hướng phát triển
 

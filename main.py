@@ -15,6 +15,7 @@ import subprocess
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections import defaultdict
+from functools import partial
 from typing import List, Optional, Set, Dict, Any, Tuple
 from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
@@ -349,16 +350,6 @@ class SecurityAndRateLimitMiddleware(BaseHTTPMiddleware):
         }:
             return Response(status_code=status.HTTP_404_NOT_FOUND)
 
-        session_token = request.cookies.get("session_token")
-        if not session_token:
-            auth_header = request.headers.get("Authorization", "")
-            if auth_header.startswith("Bearer "):
-                session_token = auth_header[7:].strip()
-
-        is_admin_bypass = False
-        if session_token:
-            is_admin_bypass = _is_admin_session_token(session_token)
-
         exempt_paths = ["/api/ping", "/healthz", "/health", "/favicon.ico"]
         is_static = (
             path.startswith("/uploads/")
@@ -376,7 +367,24 @@ class SecurityAndRateLimitMiddleware(BaseHTTPMiddleware):
             )
         )
 
-        if not is_admin_bypass and not is_static and path not in exempt_paths and not is_read_get:
+        needs_rate_limit = (
+            not is_static
+            and path not in exempt_paths
+            and not is_read_get
+        )
+        session_token = request.cookies.get("session_token")
+        if not session_token:
+            auth_header = request.headers.get("Authorization", "")
+            if auth_header.startswith("Bearer "):
+                session_token = auth_header[7:].strip()
+
+        is_admin_bypass = False
+        if session_token and needs_rate_limit:
+            is_admin_bypass = await anyio.to_thread.run_sync(
+                _is_admin_session_token, session_token
+            )
+
+        if not is_admin_bypass and needs_rate_limit:
             client_ip = request.client.host if request.client else "unknown"
             identifier = f"{client_ip}:{session_token[:10]}" if session_token else client_ip
 
@@ -763,6 +771,17 @@ def get_current_user_dependency(request: Request, db: Session = Depends(database
             )
         return user
     return None
+
+
+def _run_with_database(operation, *args, **kwargs):
+    with database.SessionLocal() as db:
+        return operation(db, *args, **kwargs)
+
+
+def _load_current_user_for_request(request: Request) -> Optional[dict]:
+    with database.SessionLocal() as db:
+        return get_current_user_dependency(request, db)
+
 
 def get_current_admin_user(current_user: Optional[dict] = Depends(get_current_user_dependency)) -> dict:
     if not current_user:
@@ -1323,6 +1342,22 @@ def verify_report_integrity(report_id: str, db: Session = Depends(database.get_d
 # 13. HISTORY APIS
 # ==============================================================================
 
+def _history_json_response(
+    content: Any,
+    status_code: int = 200,
+    headers: Optional[dict] = None,
+) -> JSONResponse:
+    response_headers = {"Cache-Control": "no-store"}
+    if headers:
+        response_headers.update(headers)
+    return JSONResponse(
+        content=content,
+        status_code=status_code,
+        media_type="application/json; charset=utf-8",
+        headers=response_headers,
+    )
+
+
 @app.get("/api/history")
 def get_history(
     limit: int = 50,
@@ -1333,11 +1368,17 @@ def get_history(
     try:
         if not user:
             raise HTTPException(status_code=401, detail="Vui lòng đăng nhập để xem lịch sử kiểm duyệt cá nhân.")
-        return core.get_user_history(db, user["id"], limit=limit, offset=offset)
-    except HTTPException:
-        raise
+        return _history_json_response(
+            core.get_user_history(db, user["id"], limit=limit, offset=offset)
+        )
+    except HTTPException as exc:
+        return _history_json_response(
+            {"detail": exc.detail}, exc.status_code, exc.headers
+        )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return _history_json_response(
+            {"status": "error", "message": str(e)}, status_code=500
+        )
 
 @app.get("/api/history/search")
 def search_history(
@@ -1348,11 +1389,17 @@ def search_history(
     try:
         if not user:
             raise HTTPException(status_code=401, detail="Vui lòng đăng nhập để tìm kiếm trong lịch sử.")
-        return core.search_user_history(db, user["id"], keyword)
-    except HTTPException:
-        raise
+        return _history_json_response(
+            core.search_user_history(db, user["id"], keyword)
+        )
+    except HTTPException as exc:
+        return _history_json_response(
+            {"detail": exc.detail}, exc.status_code, exc.headers
+        )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return _history_json_response(
+            {"status": "error", "message": str(e)}, status_code=500
+        )
 
 @app.get("/api/history/{report_id}")
 def get_history_detail(
@@ -1368,11 +1415,15 @@ def get_history_detail(
             if not user:
                 raise HTTPException(status_code=401, detail="Vui lòng đăng nhập để xem báo cáo riêng tư.")
             raise HTTPException(status_code=404, detail="Bản ghi lịch sử kiểm duyệt không tồn tại.")
-        return rep
-    except HTTPException:
-        raise
+        return _history_json_response(rep)
+    except HTTPException as exc:
+        return _history_json_response(
+            {"detail": exc.detail}, exc.status_code, exc.headers
+        )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+        return _history_json_response(
+            {"status": "error", "message": str(e)}, status_code=500
+        )
 
 @app.delete("/api/history/{report_id}")
 def delete_single_report(
@@ -1801,16 +1852,23 @@ def report_forum_comment_endpoint(
 async def followup_endpoint(
     req: schemas.FollowupRequest,
     request: Request,
-    user: Optional[dict] = Depends(get_current_user_dependency),
-    db: Session = Depends(database.get_db)
 ):
     slot_acquired = False
     slot_transferred_to_stream = False
     try:
+        user = await anyio.to_thread.run_sync(
+            _load_current_user_for_request, request
+        )
         if not user:
             raise HTTPException(status_code=401, detail="Vui lòng đăng nhập để sử dụng tính năng này.")
 
-        valid_keys, key_err, user_cfg = auth.validate_user_api_keys(db, user["id"])
+        valid_keys, key_err, user_cfg = await anyio.to_thread.run_sync(
+            partial(
+                _run_with_database,
+                auth.validate_user_api_keys,
+                user["id"],
+            )
+        )
         if not valid_keys:
             return JSONResponse(
                 status_code=400,
@@ -2283,6 +2341,12 @@ def _persist_chat_status(
         raise
 
 
+async def _persist_chat_status_async(*args, **kwargs) -> None:
+    await anyio.to_thread.run_sync(
+        partial(_persist_chat_status, *args, **kwargs)
+    )
+
+
 # ==============================================================================
 # 17. CHAT ENDPOINT (MAIN AI FACT-CHECK)
 #     [VẤN ĐỀ 4] SEMAPHORE LUÔN ĐƯỢC RELEASE + ĐỒNG BỘ TRẠNG THÁI STOPPED/ERROR
@@ -2297,19 +2361,26 @@ async def chat_endpoint(
     reused_media: str = Form("[]"),
     benchmark_api_key: str = Form(""),
     files: List[UploadFile] = File(None),
-    user: Optional[dict] = Depends(get_current_user_dependency),
-    db: Session = Depends(database.get_db)
 ):
     slot_acquired = False
     slot_transferred_to_stream = False
     try:
+        user = await anyio.to_thread.run_sync(
+            _load_current_user_for_request, request
+        )
         if not user:
             raise HTTPException(status_code=401, detail="Vui lòng đăng nhập để bắt đầu phiên kiểm duyệt thông tin.")
 
         user_id = user["id"]
         username = user.get("fullname") or user.get("username")
 
-        valid_keys, key_err, user_cfg = auth.validate_user_api_keys(db, user_id)
+        valid_keys, key_err, user_cfg = await anyio.to_thread.run_sync(
+            partial(
+                _run_with_database,
+                auth.validate_user_api_keys,
+                user_id,
+            )
+        )
         if not valid_keys:
             return JSONResponse(
                 status_code=400,
@@ -2482,7 +2553,9 @@ async def chat_endpoint(
         final_report_id = report_id.strip() if report_id and report_id.strip() else f"fact_{int(datetime.datetime.now().timestamp())}_{random.randint(100, 999)}"
 
         if not context_data and report_id:
-            old_record = core.get_report_by_id(db, report_id)
+            old_record = await anyio.to_thread.run_sync(
+                _run_with_database, core.get_report_by_id, report_id
+            )
             if old_record:
                 if old_record.get("raw_prompt"):
                     cleaned_old_prompt = core.clean_existing_sources_block(old_record["raw_prompt"])
@@ -2516,17 +2589,20 @@ async def chat_endpoint(
         # [VẤN ĐỀ 2] Xác định đây có phải là regenerate không (report_id đã tồn tại)
         is_regenerate = bool(report_id and report_id.strip())
 
-        core.create_initial_fact_check(
-            db=db,
-            report_id=final_report_id,
-            user_id=user_id,
-            username=username,
-            user_query=clean_user_display,
-            raw_prompt=raw_prompt_text,
-            urls=clean_parsed_urls,
-            media_meta=media_metadata_list,
-            scraped_content=crawled_url_text,
-            is_regenerate=is_regenerate
+        await anyio.to_thread.run_sync(
+            partial(
+                _run_with_database,
+                core.create_initial_fact_check,
+                report_id=final_report_id,
+                user_id=user_id,
+                username=username,
+                user_query=clean_user_display,
+                raw_prompt=raw_prompt_text,
+                urls=clean_parsed_urls,
+                media_meta=media_metadata_list,
+                scraped_content=crawled_url_text,
+                is_regenerate=is_regenerate,
+            )
         )
 
         await task_manager.register_task(final_report_id, user_id, clean_user_display)
@@ -2577,14 +2653,14 @@ async def chat_endpoint(
                 if final_status == config.TASK_STATUS_STOPPED:
                     # [VẤN ĐỀ 4] Đã dừng bởi người dùng
                     await task_manager.stop_task(final_report_id, partial_text=complete_response)
-                    _persist_chat_status(
+                    await _persist_chat_status_async(
                         final_report_id, config.TASK_STATUS_STOPPED, complete_response
                     )
                     yield f"\n\n{config.STOPPED_BY_USER_MSG}"
                     final_status_set = True
                 elif final_status == config.TASK_STATUS_CANCELLED:
                     # [VẤN ĐỀ 4] Bị hủy do mất kết nối
-                    _persist_chat_status(
+                    await _persist_chat_status_async(
                         final_report_id, config.TASK_STATUS_CANCELLED, complete_response
                     )
                     final_status_set = True
@@ -2612,7 +2688,7 @@ async def chat_endpoint(
                     # Hoàn tất thành công
                     await task_manager.complete_task(final_report_id, complete_response)
 
-                    _persist_chat_status(
+                    await _persist_chat_status_async(
                         final_report_id,
                         config.TASK_STATUS_COMPLETED,
                         complete_response,
@@ -2626,12 +2702,12 @@ async def chat_endpoint(
                 partial = "".join(full_text_buffer)
                 task_state = task_manager.get_task_status(final_report_id)
                 if task_state and task_state.get("status") == config.TASK_STATUS_STOPPED:
-                    _persist_chat_status(
+                    await _persist_chat_status_async(
                         final_report_id, config.TASK_STATUS_STOPPED, partial
                     )
                 else:
                     await task_manager.cancel_task(final_report_id)
-                    _persist_chat_status(
+                    await _persist_chat_status_async(
                         final_report_id, config.TASK_STATUS_CANCELLED, partial
                     )
                 final_status_set = True
@@ -2644,7 +2720,7 @@ async def chat_endpoint(
                 )
                 friendly_err = core.format_friendly_ai_error(ex)
                 await task_manager.fail_task(final_report_id, friendly_err)
-                _persist_chat_status(
+                await _persist_chat_status_async(
                     final_report_id,
                     config.TASK_STATUS_ERROR,
                     "".join(full_text_buffer),
@@ -2659,12 +2735,12 @@ async def chat_endpoint(
                     task_state = task_manager.get_task_status(final_report_id)
                     partial = "".join(full_text_buffer)
                     if task_state and task_state.get("status") == config.TASK_STATUS_STOPPED:
-                        _persist_chat_status(
+                        await _persist_chat_status_async(
                             final_report_id, config.TASK_STATUS_STOPPED, partial
                         )
                     else:
                         await task_manager.cancel_task(final_report_id)
-                        _persist_chat_status(
+                        await _persist_chat_status_async(
                             final_report_id, config.TASK_STATUS_CANCELLED, partial
                         )
                 try:

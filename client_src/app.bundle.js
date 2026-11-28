@@ -3253,6 +3253,30 @@ async function send(forceSend = false) {
         return;
     }
 
+    showDemo();
+    const preflightId = `preflight-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const preflightMessage = document.createElement('div');
+    preflightMessage.className = 'message user-msg preflight-msg';
+    preflightMessage.id = preflightId;
+    preflightMessage.innerHTML = `<div class="bubble">${renderUserPromptWithPills(
+        prompt || requestFiles[0]?.name || "Kiểm duyệt dữ liệu",
+        requestUrls,
+        [],
+        requestUrlTitles
+    )}</div>`;
+    const preflightBotMessage = document.createElement('div');
+    preflightBotMessage.className = 'message bot-msg';
+    preflightBotMessage.innerHTML = `
+        <div class="bubble markdown-body">
+            <i class="fa-solid fa-spinner fa-spin"></i>
+            Đang kiểm tra trùng lặp / khởi tạo phiên kiểm duyệt...
+        </div>`;
+    const preflightMessagesBox = document.getElementById('messagesContainer');
+    preflightMessagesBox?.appendChild(preflightMessage);
+    preflightMessagesBox?.appendChild(preflightBotMessage);
+    const preflightChatBox = document.getElementById('chatBox');
+    if (preflightChatBox) preflightChatBox.scrollTop = preflightChatBox.scrollHeight;
+
     // KIỂM TRA ĐỐI SOÁT TRÙNG LẶP DỮ LIỆU
     if (!forceSend) {
         const dedupController = new AbortController();
@@ -3267,6 +3291,8 @@ async function send(forceSend = false) {
             if (dedupRes.ok) {
                 const dedupData = await dedupRes.json();
                 if (dedupData.duplicate_found) {
+                    preflightMessage.remove();
+                    preflightBotMessage.remove();
                     releaseGlobalAIRequestReservation();
                     showDeduplicationModal(dedupData);
                     return;
@@ -3332,6 +3358,8 @@ async function send(forceSend = false) {
         showToast("Không thể khởi tạo phiên kiểm duyệt. Vui lòng thử lại.", "fa-solid fa-triangle-exclamation");
     }
     if (!ownsReportDetail) {
+        preflightMessage.remove();
+        preflightBotMessage.remove();
         releaseGlobalAIRequestReservation();
         currentSession.isGenerating = false;
         currentSession.status = "IDLE";
@@ -3432,6 +3460,8 @@ async function send(forceSend = false) {
     </div>`;
 
     userMsg.innerHTML = `<div class="bubble">${userContentHtml}</div>`;
+    preflightMessage.remove();
+    preflightBotMessage.remove();
     messagesBox.appendChild(userMsg);
 
     const now = new Date();
@@ -6618,6 +6648,7 @@ function renderHistoryList(historyData, searchKeyword = "") {
 
                 const rawContent = cleanHistoryQueryText(item.query || item.query_input || "");
                 const cleanContent = rawContent ? rawContent.trim().replace(/^\s+/, '') : '';
+                const mediaArr = Array.isArray(item.media) ? item.media : (item.media ? [item.media] : []);
                 const sessionTitle = String(item.session_title || generateSessionTitle(
                     item.raw_prompt || cleanContent,
                     item.urls,
@@ -6625,7 +6656,6 @@ function renderHistoryList(historyData, searchKeyword = "") {
                     item.url_titles
                 ));
 
-                const mediaArr = Array.isArray(item.media) ? item.media : (item.media ? [item.media] : []);
                 const mediaCount = mediaArr.length;
                 const hasAudio = mediaArr.some(m => m && m.type === 'audio');
                 const hasVideo = mediaArr.some(m => m && m.type === 'video');

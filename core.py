@@ -1115,11 +1115,23 @@ def calculate_lightweight_semantic_similarity(text1: str, text2: str) -> float:
     return round(min(1.0, final_score), 3)
 
 def check_cross_user_deduplication(db: Session, raw_prompt: str, urls: list = None) -> Optional[dict]:
-    stmt = select(AuditHistory).where(
-        AuditHistory.status.in_(["COMPLETED", "Success"]),
-        AuditHistory.is_shareable == True
+    stmt = (
+        select(
+            AuditHistory.id,
+            AuditHistory.user_prompt,
+            AuditHistory.query_input,
+            AuditHistory.source_url,
+            AuditHistory.report_summary,
+            AuditHistory.created_at,
+        )
+        .where(
+            AuditHistory.status.in_(["COMPLETED", "Success"]),
+            AuditHistory.is_shareable == True
+        )
+        .order_by(desc(AuditHistory.created_at))
+        .limit(200)
     )
-    completed_reports = db.execute(stmt).scalars().all()
+    completed_reports = db.execute(stmt).all()
 
     if not completed_reports:
         return None
@@ -1134,11 +1146,16 @@ def check_cross_user_deduplication(db: Session, raw_prompt: str, urls: list = No
             rec_canonicals = [clean_canonical_url(u) for u in rec_urls]
             for in_u in incoming_canonicals:
                 if in_u and in_u in rec_canonicals:
+                    report = db.execute(
+                        select(AuditHistory).where(AuditHistory.id == record.id)
+                    ).scalar_one_or_none()
+                    if report is None:
+                        continue
                     return {
                         "matched": True,
                         "similarity": 1.0,
                         "reason": "Trùng khớp 100% đường dẫn (URL) bài báo đã kiểm duyệt trong hệ thống.",
-                        "report": record.to_dict()
+                        "report": report.to_dict()
                     }
 
     clean_input = raw_prompt.strip()
@@ -1157,12 +1174,16 @@ def check_cross_user_deduplication(db: Session, raw_prompt: str, urls: list = No
                 best_match = record
 
         if highest_score >= 0.85 and best_match:
-            return {
-                "matched": True,
-                "similarity": round(highest_score, 2),
-                "reason": f"Nội dung trùng khớp ngữ nghĩa {int(highest_score * 100)}% với bài kiểm duyệt đã lưu.",
-                "report": best_match.to_dict()
-            }
+            report = db.execute(
+                select(AuditHistory).where(AuditHistory.id == best_match.id)
+            ).scalar_one_or_none()
+            if report is not None:
+                return {
+                    "matched": True,
+                    "similarity": round(highest_score, 2),
+                    "reason": f"Nội dung trùng khớp ngữ nghĩa {int(highest_score * 100)}% với bài kiểm duyệt đã lưu.",
+                    "report": report.to_dict()
+                }
 
     return None
 

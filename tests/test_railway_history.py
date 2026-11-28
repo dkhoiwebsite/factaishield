@@ -75,6 +75,10 @@ class HistoryApiTests(unittest.TestCase):
         self.assertEqual(responses[0].json()[0]["id"], self.report_id)
         self.assertEqual(responses[1].json()[0]["id"], self.report_id)
         self.assertEqual(responses[2].json()["id"], self.report_id)
+        for response in responses:
+            self.assertIn("application/json", response.headers["content-type"])
+            self.assertIn("charset=utf-8", response.headers["content-type"])
+            self.assertIn("no-store", response.headers["cache-control"])
 
     def test_history_reads_work_with_railway_forwarded_headers(self):
         headers = {
@@ -93,6 +97,19 @@ class HistoryApiTests(unittest.TestCase):
         ]
 
         self.assertEqual([response.status_code for response in responses], [200, 200, 200])
+
+    def test_history_reads_skip_admin_database_lookup_for_rate_limiting(self):
+        with patch.object(
+            main,
+            "_is_admin_session_token",
+            side_effect=AssertionError("GET history must not query admin status"),
+        ):
+            response = self.client.get(
+                "/api/history",
+                headers={"Cookie": "session_token=history-session-token"},
+            )
+
+        self.assertEqual(response.status_code, 200)
 
     def test_chat_rejects_cross_origin_and_allows_proxy_same_origin(self):
         rejected = self.client.post(
@@ -330,6 +347,60 @@ class ConfidenceScoreSerializationTests(unittest.TestCase):
                     verdict_label="ĐÚNG",
                 )
                 self.assertEqual(post.to_dict()["verdict_meta"]["score"], expected)
+
+
+class CrossUserDeduplicationTests(unittest.TestCase):
+    def test_dedup_projects_light_columns_and_loads_only_the_match(self):
+        engine = create_engine("sqlite://")
+        models.Base.metadata.create_all(engine)
+        session_factory = sessionmaker(bind=engine, expire_on_commit=False)
+        statements = []
+
+        def capture_selects(_conn, _cursor, statement, _parameters, _context, _many):
+            if statement.lstrip().upper().startswith("SELECT"):
+                statements.append(statement)
+
+        from sqlalchemy import event
+
+        event.listen(engine, "before_cursor_execute", capture_selects)
+        try:
+            with session_factory() as session:
+                session.add(models.AuditHistory(
+                    id="dedup-match",
+                    username="dedup-user",
+                    user_prompt="Bài báo cần kiểm chứng",
+                    query_input="Bài báo cần kiểm chứng",
+                    source_url='["https://example.test/article"]',
+                    created_at="2026-01-01 00:00:00",
+                    status=config.TASK_STATUS_COMPLETED,
+                    is_shareable=True,
+                    ai_analysis="Nội dung đầy đủ",
+                    report_summary="Tóm tắt",
+                ))
+                session.commit()
+
+                result = core.check_cross_user_deduplication(
+                    session,
+                    raw_prompt="",
+                    urls=["https://example.test/article"],
+                )
+
+            self.assertTrue(result["matched"])
+            self.assertEqual(result["report"]["id"], "dedup-match")
+            self.assertEqual(len(statements), 2)
+            projection = statements[0].casefold()
+            self.assertIn("limit", projection)
+            self.assertIn("audit_histories.user_prompt", projection)
+            for heavy_column in (
+                "ai_analysis",
+                "scraped_content",
+                "sources_verified",
+                "media_meta",
+            ):
+                self.assertNotIn(heavy_column, projection)
+            self.assertIn("ai_analysis", statements[1].casefold())
+        finally:
+            engine.dispose()
 
 
 class KeepAliveTests(unittest.IsolatedAsyncioTestCase):
