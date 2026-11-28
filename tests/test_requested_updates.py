@@ -202,6 +202,15 @@ class FollowupSourceTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ClaimPolarityTests(unittest.TestCase):
+    def test_pasted_system_prompt_is_the_runtime_default_without_stale_date(self):
+        prompt = config.get_dynamic_system_prompt()
+        self.assertIn("BẮT BUỘC 100% TIẾNG VIỆT", prompt)
+        self.assertIn("BẮT BUỘC ĐỐI CHIẾU VỚI EXA AGENT", prompt)
+        self.assertIn("Khoảng điểm bắt buộc", prompt)
+        self.assertIn("video được biểu diễn bằng các khung hình lấy mẫu", prompt)
+        self.assertNotIn("2026-11-28T12:27:01+07:00", prompt)
+        self.assertEqual(config.get_system_default_config()["system_prompt"], prompt)
+
     def test_gemma_video_policy_discloses_sampling_and_local_audio_processing(self):
         policy = config.AUDIO_VIDEO_ANALYSIS_POLICY.lower()
         self.assertIn("không bao phủ mọi frame", policy)
