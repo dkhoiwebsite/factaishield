@@ -7,6 +7,7 @@
 
 import os
 import datetime
+from typing import Optional
 from dotenv import load_dotenv
 
 # ------------------------------------------------------------------------------
