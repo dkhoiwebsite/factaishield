@@ -708,6 +708,14 @@ def get_user_effective_settings(db: Session, user_id: Optional[str], mask: bool 
     decrypted_settings["exa_api_key"] = plain_exa_api_key
 
     effective_settings = config.get_effective_config(decrypted_settings)
+    effective_settings["core_system_prompt"] = config.CORE_SYSTEM_PROMPT
+    effective_settings["output_format_prompt"] = config.resolve_output_format_prompt(
+        user_settings.get("output_format_prompt"),
+        user_settings.get("system_prompt"),
+    )
+    effective_settings["system_prompt"] = config.build_full_system_prompt(
+        effective_settings["output_format_prompt"]
+    )
     return mask_sensitive_settings(effective_settings) if mask else effective_settings
 
 def migrate_user_api_keys_to_fernet(db: Session) -> None:
@@ -766,9 +774,13 @@ def save_user_custom_settings(db: Session, user_id: str, new_settings: dict) -> 
     user.openrouter_api_key = final_enc_api_key
     user.exa_api_key = final_enc_exa_api_key
 
+    output_format_prompt = config.resolve_output_format_prompt(
+        new_settings.get("output_format_prompt"),
+        new_settings.get("system_prompt"),
+    )
     settings_to_store = {
         "model": new_settings.get("model", config.DEFAULT_MODEL),
-        "system_prompt": new_settings.get("system_prompt", config.get_dynamic_system_prompt()),
+        "output_format_prompt": output_format_prompt,
         "max_prompt_words": int(new_settings.get("max_prompt_words", config.DEFAULT_MAX_PROMPT_WORDS)),
         "max_files": int(new_settings.get("max_files", config.DEFAULT_MAX_FILES)),
         "max_url_words": int(new_settings.get("max_url_words", config.DEFAULT_MAX_URL_WORDS)),

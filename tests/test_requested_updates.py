@@ -245,7 +245,12 @@ class ClaimPolarityTests(unittest.TestCase):
             "exa_include_domains": "example.com",
             "exa_exclude_domains": "bad.example",
         })
-        self.assertEqual(effective["system_prompt"], "Prompt cũ")
+        self.assertEqual(effective["core_system_prompt"], config.CORE_SYSTEM_PROMPT)
+        self.assertEqual(effective["output_format_prompt"], config.DEFAULT_OUTPUT_FORMAT_PROMPT)
+        self.assertEqual(
+            effective["system_prompt"],
+            config.build_full_system_prompt(config.DEFAULT_OUTPUT_FORMAT_PROMPT),
+        )
         self.assertEqual(effective["api_key"], "saved-key")
         self.assertEqual(effective["model"], "saved-model")
         self.assertEqual(effective["max_prompt_words"], 1234)
@@ -255,6 +260,22 @@ class ClaimPolarityTests(unittest.TestCase):
         self.assertEqual(effective["exa_exclude_domains"], "bad.example")
         self.assertEqual(effective["reasoning_enabled"], config.DEFAULT_REASONING_ENABLED)
         self.assertEqual(effective["temperature"], config.DEFAULT_TEMPERATURE)
+
+    def test_system_prompt_split_and_legacy_prompt_never_replace_core_rules(self):
+        self.assertTrue(config.SYSTEM_PROMPT_TEMPLATE.startswith(config.CORE_SYSTEM_PROMPT))
+        self.assertIn(config.OUTPUT_FORMAT_SECTION_MARKER, config.DEFAULT_OUTPUT_FORMAT_PROMPT)
+        legacy_with_format = (
+            "Prompt lõi cũ không đáng tin cậy\n\n"
+            f"{config.OUTPUT_FORMAT_SECTION_MARKER}\nChỉ hiển thị ba mục."
+        )
+        self.assertEqual(
+            config.resolve_output_format_prompt(legacy_system_prompt=legacy_with_format),
+            f"{config.OUTPUT_FORMAT_SECTION_MARKER}\nChỉ hiển thị ba mục.",
+        )
+        self.assertEqual(
+            config.resolve_output_format_prompt(legacy_system_prompt="Prompt cũ"),
+            config.DEFAULT_OUTPUT_FORMAT_PROMPT,
+        )
 
     def test_inline_source_citation_does_not_confuse_verdict_score(self):
         report = (
@@ -441,6 +462,7 @@ class SingleModelAndVietnameseOutputTests(unittest.IsolatedAsyncioTestCase):
                 get_settings=lambda model=saved_model: {
                     "model": model,
                     "max_files": 3,
+                    "system_prompt": "Prompt cũ",
                 },
                 openrouter_api_key="",
                 exa_api_key="",
@@ -453,6 +475,12 @@ class SingleModelAndVietnameseOutputTests(unittest.IsolatedAsyncioTestCase):
                 settings = auth.get_user_effective_settings(object(), "user-1")
                 self.assertEqual(settings["model"], config.OPENROUTER_MODEL)
                 self.assertEqual(settings["max_files"], 3)
+                self.assertEqual(settings["core_system_prompt"], config.CORE_SYSTEM_PROMPT)
+                self.assertEqual(settings["output_format_prompt"], config.DEFAULT_OUTPUT_FORMAT_PROMPT)
+                self.assertEqual(
+                    settings["system_prompt"],
+                    config.build_full_system_prompt(config.DEFAULT_OUTPUT_FORMAT_PROMPT),
+                )
 
         self.assertEqual(config.OPENROUTER_MODEL, config.DEFAULT_MODEL)
         settings = config.get_effective_config({
@@ -466,7 +494,42 @@ class SingleModelAndVietnameseOutputTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(settings["api_key"], "user-key")
         self.assertEqual(settings["exa_api_key"], "exa-key")
         self.assertEqual(settings["exa_max_results"], 9)
-        self.assertEqual(settings["system_prompt"], "Prompt cũ")
+        self.assertEqual(
+            settings["system_prompt"],
+            config.build_full_system_prompt(config.DEFAULT_OUTPUT_FORMAT_PROMPT),
+        )
+
+    def test_save_settings_persists_only_output_format_prompt(self):
+        stored_settings = {}
+        user = SimpleNamespace(
+            openrouter_api_key="",
+            exa_api_key="",
+            set_settings=lambda values: stored_settings.update(values),
+        )
+        db = SimpleNamespace(commit=lambda: None, rollback=lambda: None)
+        custom_output = (
+            f"{config.OUTPUT_FORMAT_SECTION_MARKER}\n"
+            "Chỉ thay đổi cách trình bày."
+        )
+        with patch.object(auth, "get_user_by_id", return_value=user):
+            saved, _message = auth.save_user_custom_settings(
+                db,
+                "user-1",
+                {
+                    "system_prompt": "Core bị client sửa",
+                    "output_format_prompt": custom_output,
+                },
+            )
+
+        self.assertTrue(saved)
+        self.assertEqual(stored_settings["output_format_prompt"], custom_output)
+        self.assertNotIn("system_prompt", stored_settings)
+        self.assertEqual(
+            config.build_full_system_prompt(stored_settings["output_format_prompt"]).split(
+                config.OUTPUT_FORMAT_SECTION_MARKER, 1
+            )[0].strip(),
+            config.CORE_SYSTEM_PROMPT,
+        )
 
     def test_valid_custom_model_is_preserved(self):
         custom_model = "anthropic/claude-3.7-sonnet"
@@ -700,6 +763,7 @@ class HistoryTitleAndUrlPreviewTests(unittest.TestCase):
             [{"type": "video", "filename": "1764212345_clip_demo.mp4"}],
         )
         self.assertIn("video", media_title.lower())
+        self.assertNotEqual(media_title.lower(), "đây là video ai")
         self.assertNotIn("1764212345", media_title)
         self.assertNotIn("\\", media_title)
 

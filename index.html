@@ -6972,8 +6972,18 @@
                     <small class="form-hint">Tạo key tại <a href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener noreferrer">OpenRouter → Settings → Keys</a>, sao chép và dán tại đây. Không chia sẻ key; tùy model, tài khoản có thể cần credit.</small>
                 </div>
                 <div class="form-group">
-                    <label for="cfgPrompt">CHỈ THỊ NGUYÊN TẮC (SYSTEM PROMPT)</label>
-                    <textarea id="cfgPrompt" class="form-control" rows="4" placeholder="Nhập chỉ thị hệ thống..."></textarea>
+                    <details>
+                        <summary style="cursor:pointer; font-weight:700; color:var(--accent-cyan);">
+                            Quy tắc lõi &amp; chính sách xác minh (chỉ đọc)
+                        </summary>
+                        <p class="form-hint">Các quy tắc kiểm chứng, đối chiếu nguồn, an toàn và chấm điểm được khóa theo cấu hình hệ thống để bảo vệ độ chính xác.</p>
+                        <textarea id="cfgCorePrompt" class="form-control" rows="14" readonly disabled aria-label="Quy tắc lõi hệ thống, chỉ đọc"></textarea>
+                    </details>
+                </div>
+                <div class="form-group">
+                    <label for="cfgOutputFormatPrompt">ĐỊNH DẠNG ĐẦU RA CÓ THỂ TÙY CHỈNH</label>
+                    <small class="form-hint">Chỉ chỉnh cấu trúc và cách trình bày báo cáo. Các quy tắc kiểm chứng, đối chiếu nguồn và chấm điểm được hệ thống bảo vệ.</small>
+                    <textarea id="cfgOutputFormatPrompt" class="form-control" rows="18" placeholder="Định dạng đầu ra báo cáo..."></textarea>
                 </div>
             </div>
 

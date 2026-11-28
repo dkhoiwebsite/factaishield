@@ -264,7 +264,24 @@ def build_fast_session_title(
         }.get(media_type, "Tệp")
         media_title = f"{label}: {filename}" if filename else label
 
-    if prompt_text:
+    prompt_words = prompt_text.split()
+    has_context = bool(media_title or all_urls)
+    if prompt_text and has_context and len(prompt_words) <= 8:
+        if media_title:
+            media_type = str(media_items[0].get("type") or "document").lower()
+            media_label = {
+                "video": "video",
+                "audio": "âm thanh",
+                "image": "ảnh",
+                "document": "tài liệu",
+            }.get(media_type, "tệp")
+            title = f"Thẩm định {media_label} — {prompt_text}"
+        else:
+            parsed = urlparse(all_urls[0])
+            hostname = (parsed.hostname or "").lower().removeprefix("www.")
+            domain = hostname.split(".", 1)[0].replace("-", " ").title()
+            title = f"Kiểm chứng {domain} — {prompt_text}" if domain else prompt_text
+    elif prompt_text:
         title = prompt_text
     elif all_urls:
         url = all_urls[0]
@@ -4181,7 +4198,10 @@ async def ai_engine(
             if excerpts:
                 evidence += "\n\nTÀI LIỆU NGƯỜI DÙNG:\n" + "\n\n".join(excerpts)
         system_prompt = _refresh_prompt_temporal_context(
-            settings.get("system_prompt") or config.get_dynamic_system_prompt(), received_at,
+            config.build_full_system_prompt(
+                settings.get("output_format_prompt")
+            ),
+            received_at,
         )
         system_prompt += (
             "\n\nSo sánh nguyên văn từng câu chữ người dùng với sự thật hiện hành, "

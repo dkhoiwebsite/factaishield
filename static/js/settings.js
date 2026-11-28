@@ -11,7 +11,7 @@
         exa_max_results: "cfgExaMaxResults",
         exa_include_domains: "cfgExaIncludeDomains",
         exa_exclude_domains: "cfgExaExcludeDomains",
-        system_prompt: "cfgPrompt",
+        output_format_prompt: "cfgOutputFormatPrompt",
         max_prompt_words: "cfgMaxPromptWords",
         max_files: "cfgMaxFiles",
         max_url_words: "cfgMaxUrlWords"
@@ -65,6 +65,10 @@
                     field.value = settings[key];
                 }
             }
+        }
+        const corePrompt = document.getElementById("cfgCorePrompt");
+        if (corePrompt) {
+            corePrompt.value = settings.core_system_prompt || "";
         }
         syncModelLabels(settings.model);
         return settings;

@@ -163,7 +163,8 @@ class ConfigRequest(BaseModel):
     model: str
     api_key: str = ""
     exa_api_key: str = ""
-    system_prompt: str
+    system_prompt: Optional[str] = ""
+    output_format_prompt: Optional[str] = None
     max_prompt_words: int = 3500
     max_files: int = 5
     max_url_words: int = 3500

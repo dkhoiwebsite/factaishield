@@ -2357,6 +2357,7 @@ async def chat_endpoint(
     request: Request,
     prompt: str = Form(""),
     urls: str = Form("[]"),
+    url_titles: str = Form("[]"),
     report_id: str = Form(""),
     reused_media: str = Form("[]"),
     benchmark_api_key: str = Form(""),
@@ -2445,6 +2446,12 @@ async def chat_endpoint(
         clean_parsed_urls = core.deduplicate_urls(
             [*(parsed_urls if isinstance(parsed_urls, list) else []), *prompt_urls]
         )
+        try:
+            parsed_url_titles = json.loads(url_titles) if url_titles else []
+        except Exception:
+            parsed_url_titles = []
+        if not isinstance(parsed_url_titles, list):
+            parsed_url_titles = []
         for u in clean_parsed_urls:
             canon = core.clean_canonical_url(u)
             if canon not in raw_prompt_text.lower():
@@ -2585,6 +2592,12 @@ async def chat_endpoint(
         clean_user_display = core.deduplicate_text_urls("\n".join(user_display_parts).strip()) or (
             media_metadata_list[0]["filename"] if media_metadata_list else "Kiểm duyệt dữ liệu"
         )
+        session_title = core.build_fast_session_title(
+            raw_prompt_text or clean_user_display,
+            clean_parsed_urls,
+            media_metadata_list,
+            parsed_url_titles,
+        )
 
         # [VẤN ĐỀ 2] Xác định đây có phải là regenerate không (report_id đã tồn tại)
         is_regenerate = bool(report_id and report_id.strip())
@@ -2601,6 +2614,8 @@ async def chat_endpoint(
                 urls=clean_parsed_urls,
                 media_meta=media_metadata_list,
                 scraped_content=crawled_url_text,
+                session_title=session_title,
+                url_titles=parsed_url_titles,
                 is_regenerate=is_regenerate,
             )
         )

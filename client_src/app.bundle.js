@@ -327,7 +327,7 @@ function startTaskStatusPolling(reportId, session, requestGeneration) {
                     }
                 }
                 if (canContinue() && task.session_title && task.session_title !== session.title) {
-                    session.title = task.session_title;
+                    session.title = getUniqueSessionTitle(task.session_title, session.id);
                     renderChatSessionsTabs();
                     const historyItem = cachedHistoryData.find(item => String(item.id) === String(reportId));
                     if (historyItem) {
@@ -461,10 +461,21 @@ function getOrCreateSession(sessionId, title = null) {
             sources: [],
             messagesHtml: "",
             isGenerating: false,
-            payload: null
+            payload: null,
+            previewObjectUrls: []
         };
     }
     return session_store[sessionId];
+}
+
+function releaseSessionPreviewObjectUrls(session) {
+    if (!session) return;
+    for (const url of new Set(session.previewObjectUrls || [])) {
+        if (typeof url === "string" && url.startsWith("blob:")) {
+            URL.revokeObjectURL(url);
+        }
+    }
+    session.previewObjectUrls = [];
 }
 
 /* ==============================================================================
@@ -1867,7 +1878,8 @@ async function loadConfig() {
             document.getElementById('cfgExaIncludeDomains').value = data.exa_include_domains || '';
             document.getElementById('cfgExaExcludeDomains').value = data.exa_exclude_domains ??
                 'facebook.com, fb.com, tiktok.com, youtube.com, youtu.be, threads.net, twitter.com, x.com, reddit.com, instagram.com, zalo.me, telegram.org, t.me, weibo.com, douyin.com, pinterest.com, linkedin.com';
-            document.getElementById('cfgPrompt').value = data.system_prompt || '';
+            document.getElementById('cfgCorePrompt').value = data.core_system_prompt || '';
+            document.getElementById('cfgOutputFormatPrompt').value = data.output_format_prompt || '';
             document.getElementById('cfgMaxPromptWords').value = data.max_prompt_words || 3500;
             document.getElementById('cfgMaxFiles').value = data.max_files || 5;
             document.getElementById('cfgMaxUrlWords').value = data.max_url_words || 3500;
@@ -1899,7 +1911,7 @@ async function saveSettings() {
     const exa_max_results = parseInt(document.getElementById('cfgExaMaxResults').value, 10);
     const exa_include_domains = document.getElementById('cfgExaIncludeDomains').value.trim();
     const exa_exclude_domains = document.getElementById('cfgExaExcludeDomains').value.trim();
-    const system_prompt = document.getElementById('cfgPrompt').value;
+    const output_format_prompt = document.getElementById('cfgOutputFormatPrompt').value;
     const max_prompt_words = parseInt(document.getElementById('cfgMaxPromptWords').value) || 3500;
     const max_files = parseInt(document.getElementById('cfgMaxFiles').value) || 5;
     const max_url_words = parseInt(document.getElementById('cfgMaxUrlWords').value) || 3500;
@@ -1931,7 +1943,7 @@ async function saveSettings() {
                     model, api_key, exa_api_key, exa_agent_effort,
                     exa_agent_timeout_seconds, exa_agent_max_cost_dollars,
                     exa_max_results, exa_include_domains, exa_exclude_domains,
-                    system_prompt, max_prompt_words, max_files, max_url_words
+                    output_format_prompt, max_prompt_words, max_files, max_url_words
                 })
             });
             const data = await res.json();
@@ -2020,6 +2032,7 @@ function triggerGuardedSettings() {
 function buildFastSessionTitle(promptText, urls = [], files = [], urlTitles = []) {
     const rawPrompt = String(promptText || "");
     const urlList = [...(Array.isArray(urls) ? urls : []), ...(rawPrompt.match(/https?:\/\/[^\s<>\"']+/gi) || [])];
+    const fileList = Array.isArray(files) ? files : [];
     let clean = rawPrompt.replace(/https?:\/\/[^\s<>\"']+/gi, " ");
     clean = clean.replace(
         /^\s*(?:(?:hãy\s+)?(?:kiểm tra|kiểm duyệt|xác minh|kiểm chứng|thẩm định)(?:\s+giúp\s+(?:tôi|mình))?(?:\s+(?:thông tin|nội dung|điều này))?|cho\s+hỏi|đây\s+có\s+phải\s+là)\s*[:,-]?\s*/i,
@@ -2028,6 +2041,30 @@ function buildFastSessionTitle(promptText, urls = [], files = [], urlTitles = []
     clean = clean.replace(/(?:[a-z]:)?[\\/](?:[^\\/\s]+[\\/])*[^\\/\s]+/gi, " ");
     clean = clean.replace(/\s+/g, " ").trim();
     clean = (clean.match(/^[^.!?]+(?:[.!?]|$)/) || [""])[0].replace(/[.!?]+$/, "").trim();
+    if (clean && clean.split(/\s+/).length <= 8 && (fileList.length || urlList.length)) {
+        if (fileList.length) {
+            const file = fileList[0] || {};
+            const filename = String(file.name || file.filename || "");
+            const extension = filename.split(".").pop().toLowerCase();
+            const mime = String(file.type || "").toLowerCase();
+            const kind = mime.startsWith("video/") || ["mp4", "webm", "mov", "avi", "mkv", "flv", "wmv"].includes(extension)
+                ? "video"
+                : mime.startsWith("audio/") || ["mp3", "wav", "ogg", "m4a", "aac", "flac", "opus", "wma"].includes(extension)
+                    ? "âm thanh"
+                    : mime.startsWith("image/") || ["jpg", "jpeg", "png", "webp", "gif", "bmp"].includes(extension)
+                        ? "ảnh"
+                        : "tài liệu";
+            clean = `Thẩm định ${kind} — ${clean}`;
+        } else {
+            try {
+                const domain = new URL(String(urlList[0])).hostname
+                    .replace(/^www\./i, "").split(".")[0]
+                    .replace(/[-_]+/g, " ")
+                    .replace(/\b\w/g, char => char.toUpperCase());
+                clean = domain ? `Kiểm chứng ${domain} — ${clean}` : clean;
+            } catch {}
+        }
+    }
     if (!clean && urlList.length) {
         const url = String(urlList[0] || "");
         const pageTitle = String(getUrlTitle(url, urlTitles) || "").split(" — ")[0].trim();
@@ -2045,7 +2082,6 @@ function buildFastSessionTitle(promptText, urls = [], files = [], urlTitles = []
         clean = pageTitle ? `${publisher}: ${pageTitle}` : publisher;
     }
 
-    const fileList = Array.isArray(files) ? files : [];
     if (!clean && fileList.length) {
         const file = fileList[0] || {};
         const filename = String(file.name || file.filename || "").replace(/^\d{8,}[_-]+/, "").replace(/[\\/]/g, " ").trim();
@@ -2076,10 +2112,37 @@ function generateSessionTitle(promptText, urls = [], files = [], urlTitles = [])
     return buildFastSessionTitle(promptText, urls, files, urlTitles);
 }
 
+function normalizeSessionTitleKey(title) {
+    return removeVietnameseTones(String(title || ""))
+        .replace(/[^a-z0-9]+/g, " ")
+        .trim()
+        .replace(/\s+/g, " ");
+}
+
+function getUniqueSessionTitle(title, sessionId = null, reservedTitles = null) {
+    const baseTitle = String(title || "Kiểm chứng thông tin").trim() || "Kiểm chứng thông tin";
+    const usedTitles = new Set(
+        chatSessions
+            .filter(session => session.id !== sessionId)
+            .map(session => normalizeSessionTitleKey(session.title))
+            .filter(Boolean)
+    );
+    if (reservedTitles) {
+        reservedTitles.forEach(value => usedTitles.add(normalizeSessionTitleKey(value)));
+    }
+
+    if (!usedTitles.has(normalizeSessionTitleKey(baseTitle))) return baseTitle;
+    let suffix = 2;
+    while (usedTitles.has(normalizeSessionTitleKey(`${baseTitle} (${suffix})`))) suffix += 1;
+    return `${baseTitle} (${suffix})`;
+}
+
 function createNewChatSession(autoSwitch = true, customTitle = null) {
     const newId = `sess_${Date.now()}_${Math.floor(Math.random() * 9000 + 1000)}`;
     const sessionCount = chatSessions.length + 1;
-    const newTitle = customTitle || `Phiên kiểm duyệt #${sessionCount}`;
+    const newTitle = getUniqueSessionTitle(
+        customTitle || `Phiên kiểm duyệt #${sessionCount}`
+    );
 
     const sessionObj = getOrCreateSession(newId, newTitle);
     chatSessions.push(sessionObj);
@@ -2203,7 +2266,7 @@ async function refreshSessionReportFromHistory(sessionId, reportId, expectedGene
         session.fullMarkdownText = item.full_report || item.ai_analysis || content;
         session.streamBuffer = session.fullMarkdownText;
         if (item.session_title) {
-            session.title = item.session_title;
+            session.title = getUniqueSessionTitle(item.session_title, session.id);
             renderChatSessionsTabs();
         }
         session.status = historyStatus;
@@ -2298,6 +2361,7 @@ function closeChatSession(sessionId, event) {
     if (sessionToClose?.reportId) {
         releaseReportDetailOwnership(sessionToClose.reportId, `session:${sessionId}`);
     }
+    releaseSessionPreviewObjectUrls(sessionToClose);
     delete session_store[sessionId];
     chatSessions.splice(targetIdx, 1);
 
@@ -2325,6 +2389,16 @@ function renderChatSessionsTabs() {
     }
 
     bar.style.display = 'flex';
+
+    const reservedTitles = new Set();
+    chatSessions.forEach(session => {
+        session.title = getUniqueSessionTitle(
+            session.title,
+            session.id,
+            reservedTitles
+        );
+        reservedTitles.add(normalizeSessionTitleKey(session.title));
+    });
 
     container.innerHTML = chatSessions.map(session => {
         const isActive = (session.id === activeSessionId) ? 'active' : '';
@@ -3214,6 +3288,54 @@ function formatSearchSourcesBody(markdownText) {
     return marked.parse(cleanReportBody(markdownText));
 }
 
+function createChatUserMessage(reportId, prompt, urls, urlTitles, files, pastedImages, reusedMedia = []) {
+    const userMsg = document.createElement('div');
+    userMsg.className = 'message user-msg';
+    userMsg.id = `user-msg-${reportId}`;
+
+    const mediaHtml = [];
+    for (const file of files) {
+        const previewUrl = escapeHtml(file.previewUrl || '');
+        const filename = escapeHtml(file.name || 'Tệp đính kèm');
+        if (file.type.startsWith('image/')) {
+            mediaHtml.push(`<div class="user-media-item-wrapper"><img src="${previewUrl}" class="user-media-item" onclick="openMediaLightbox('${previewUrl}', 'image')" alt="${filename}"></div>`);
+        } else if (file.type.startsWith('video/')) {
+            mediaHtml.push(`<video src="${previewUrl}" controls playsinline class="user-video-item"></video>`);
+        } else if (file.type.startsWith('audio/')) {
+            mediaHtml.push(`<div style="padding:6px; background:var(--bg-surface); border:1px solid var(--border); border-radius:8px;"><div style="font-size:0.72rem; color:var(--text-secondary); font-weight:600; margin-bottom:4px;"><i class="fa-solid fa-microphone-lines"></i> ${filename}</div><audio controls src="${previewUrl}" style="width:100%; height:32px;"></audio></div>`);
+        } else {
+            mediaHtml.push(`<div style="display:flex; flex-wrap:wrap; gap:6px;"><span style="background:rgba(255,255,255,0.12); padding:5px 8px; border-radius:6px; font-size:0.76rem;"><i class="fa-solid fa-file"></i> ${filename}</span></div>`);
+        }
+    }
+
+    for (const image of pastedImages) {
+        const imageSource = escapeHtml(image.base64 || '');
+        mediaHtml.push(`<div class="user-media-item-wrapper"><img src="${imageSource}" class="user-media-item" onclick="openMediaLightbox('${imageSource}', 'image')" alt="${escapeHtml(image.filename || 'Ảnh đã dán')}"></div>`);
+    }
+
+    for (const media of reusedMedia) {
+        const fileUrl = String(media.file_url || '');
+        if (!fileUrl) continue;
+        const source = escapeHtml(fileUrl.startsWith('http') ? fileUrl : `${window.location.origin}${fileUrl}`);
+        const filename = escapeHtml(media.filename || 'Tệp đính kèm');
+        if (media.type === 'image') {
+            mediaHtml.push(`<div class="user-media-item-wrapper"><img src="${source}" class="user-media-item" onclick="openMediaLightbox('${source}', 'image')" alt="${filename}"></div>`);
+        } else if (media.type === 'video') {
+            mediaHtml.push(`<video src="${source}" controls playsinline class="user-video-item"></video>`);
+        } else if (media.type === 'audio') {
+            mediaHtml.push(`<div><i class="fa-solid fa-microphone-lines"></i> ${filename}<audio controls src="${source}" style="width:100%; height:32px;"></audio></div>`);
+        } else {
+            mediaHtml.push(`<a href="${source}" download>${filename}</a>`);
+        }
+    }
+
+    const mediaContainer = mediaHtml.length
+        ? `<div class="user-preview-container" id="user-media-${reportId}">${mediaHtml.join('')}</div>`
+        : '';
+    userMsg.innerHTML = `<div class="bubble"><div class="user-bubble-wrapper" id="user-bubble-wrapper-${reportId}">${mediaContainer}<div class="user-msg-text" id="user-text-${reportId}">${renderUserPromptWithPills(prompt, urls, [], urlTitles)}</div><div class="user-msg-footer" id="user-footer-${reportId}"><button type="button" class="user-edit-btn" onclick="startEditUserPrompt('${reportId}')" title="Chỉnh sửa câu hỏi này"><i class="fa-solid fa-pen"></i> <span>Sửa</span></button></div><div class="user-edit-form" id="user-edit-form-${reportId}" style="display:none;"><div class="user-edit-attachments" id="user-edit-attachments-${reportId}"></div><textarea class="user-edit-textarea" id="user-edit-input-${reportId}" placeholder="Chỉnh sửa câu hỏi..." oninput="autoResizeTextarea(this)"></textarea><div class="user-edit-actions"><button type="button" class="user-edit-btn-cancel" onclick="cancelEditUserPrompt('${reportId}')">Hủy</button><button type="button" class="user-edit-btn-submit" onclick="submitEditUserPrompt('${reportId}')"><i class="fa-solid fa-paper-plane"></i> <span>Lưu &amp; Gửi</span></button></div></div></div></div>`;
+    return userMsg;
+}
+
 /* ==============================================================================
    20. [VẤN ĐỀ 2 & 4] SEND() - STREAMING ENGINE VỚI ERROR BANNER + LIFECYCLE SYNC
    ============================================================================== */
@@ -3253,27 +3375,174 @@ async function send(forceSend = false) {
         return;
     }
 
+    const previousActiveSessionId = activeSessionId;
+    let createdSession = false;
+    let currentSession = activeSessionId
+        ? session_store[activeSessionId]
+        : null;
+    if (currentSession && (
+        currentSession.isGenerating ||
+        currentSession.reportId ||
+        currentSession.messagesHtml
+    )) {
+        currentSession = null;
+    }
+    if (!currentSession) {
+        currentSession = createNewChatSession(true);
+        createdSession = true;
+    }
+    const previousSessionTitle = currentSession.title;
+    const sessionTitle = getUniqueSessionTitle(
+        generateSessionTitle(prompt, requestUrls, requestFiles, requestUrlTitles),
+        currentSession.id
+    );
+    currentSession.title = sessionTitle;
     showDemo();
-    const preflightId = `preflight-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const preflightMessage = document.createElement('div');
-    preflightMessage.className = 'message user-msg preflight-msg';
-    preflightMessage.id = preflightId;
-    preflightMessage.innerHTML = `<div class="bubble">${renderUserPromptWithPills(
-        prompt || requestFiles[0]?.name || "Kiểm duyệt dữ liệu",
+
+    for (const file of requestFiles) {
+        if (!String(file.previewUrl || '').startsWith('blob:')) {
+            file.previewUrl = URL.createObjectURL(file);
+        }
+    }
+    const requestReusedMedia = [];
+    const clientRequestId = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
+    const clientReportId = `fact_${Date.now()}_${clientRequestId}`;
+    currentSession.isGenerating = true;
+    currentSession.status = "PROCESSING";
+    currentSession.taskStatus = "QUEUED";
+    currentSession.waitingLabel = "Đang kiểm tra trùng lặp / khởi tạo phiên kiểm duyệt...";
+    currentSession.reportId = clientReportId;
+    currentSession.requestGeneration += 1;
+    currentSession.abortController = new AbortController();
+    currentSession.streamBuffer = "";
+    currentSession.fullMarkdownText = "";
+    currentSession.historySnapshotRendered = false;
+    updateChatGeneratingUI(true);
+    renderChatSessionsTabs();
+
+    const messagesBox = document.getElementById('messagesContainer');
+    messagesBox.removeAttribute('data-loaded-id');
+    const userMsg = createChatUserMessage(
+        clientReportId,
+        prompt,
         requestUrls,
-        [],
-        requestUrlTitles
-    )}</div>`;
-    const preflightBotMessage = document.createElement('div');
-    preflightBotMessage.className = 'message bot-msg';
-    preflightBotMessage.innerHTML = `
-        <div class="bubble markdown-body">
-            <i class="fa-solid fa-spinner fa-spin"></i>
-            Đang kiểm tra trùng lặp / khởi tạo phiên kiểm duyệt...
+        requestUrlTitles,
+        requestFiles,
+        requestPastedImages,
+        requestReusedMedia
+    );
+    const botMsg = document.createElement('div');
+    botMsg.className = 'message bot-msg';
+    botMsg.id = `bot-msg-${clientReportId}`;
+    const botBubble = document.createElement('div');
+    botBubble.className = 'bubble markdown-body';
+    botBubble.id = `bot-bubble-${clientReportId}`;
+    botBubble.innerHTML = `
+        <div class="session-waiting-state">
+            <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+            <span class="stream-status-label">Đang kiểm tra trùng lặp / khởi tạo phiên kiểm duyệt...</span>
         </div>`;
-    const preflightMessagesBox = document.getElementById('messagesContainer');
-    preflightMessagesBox?.appendChild(preflightMessage);
-    preflightMessagesBox?.appendChild(preflightBotMessage);
+    botMsg.appendChild(botBubble);
+    messagesBox.appendChild(userMsg);
+    messagesBox.appendChild(botMsg);
+    currentSession.messagesHtml = messagesBox.innerHTML;
+
+    const initialLog = {
+        id: clientReportId,
+        timestamp: new Date().toLocaleString(),
+        status: "PROCESSING",
+        query: prompt || requestFiles[0]?.name || "Kiểm duyệt dữ liệu",
+        query_input: prompt || requestFiles[0]?.name || "Kiểm duyệt dữ liệu",
+        session_title: sessionTitle,
+        raw_prompt: prompt,
+        urls: [...requestUrls],
+        url_titles: requestUrlTitles,
+        media: [],
+        sources_verified: [],
+        report_summary: "⏳ Đang xử lý đối soát thực tế và phân tích kỹ thuật số..."
+    };
+    cachedHistoryData.unshift(initialLog);
+    performClientSearchHistory(document.getElementById('historySearchInput')?.value.trim() || "");
+
+    activeTaskPayloads[clientReportId] = {
+        id: clientReportId,
+        prompt,
+        urls: [...requestUrls],
+        url_titles: requestUrlTitles,
+        files: [...requestFiles],
+        pasted_images: requestPastedImages.map(image => image.base64),
+        reused_media: requestReusedMedia,
+        ocr_text: "",
+        user_display: prompt || requestFiles[0]?.name || "Kiểm duyệt dữ liệu"
+    };
+
+    const formData = new FormData();
+    formData.append('report_id', clientReportId);
+    formData.append('prompt', prompt);
+    formData.append('urls', JSON.stringify(requestUrls));
+    formData.append('url_titles', JSON.stringify(requestUrlTitles));
+    formData.append('reused_media', JSON.stringify(requestReusedMedia));
+    formData.append('pasted_images', JSON.stringify(requestPastedImages.map(image => image.base64)));
+    requestFiles.forEach(file => formData.append('files', file));
+
+    const removePendingMessages = () => {
+        if (activeSessionId === currentSession.id) {
+            document.getElementById(`user-msg-${clientReportId}`)?.remove();
+            document.getElementById(`bot-msg-${clientReportId}`)?.remove();
+            currentSession.messagesHtml = messagesBox.innerHTML;
+        } else {
+            const storedMessages = document.createElement('div');
+            storedMessages.innerHTML = currentSession.messagesHtml || "";
+            storedMessages.querySelector(`#user-msg-${clientReportId}`)?.remove();
+            storedMessages.querySelector(`#bot-msg-${clientReportId}`)?.remove();
+            currentSession.messagesHtml = storedMessages.innerHTML;
+        }
+    };
+    const cleanupPendingRequest = () => {
+        removePendingMessages();
+        const failedPreviewUrls = new Set(
+            requestFiles
+                .map(file => file.previewUrl)
+                .filter(url => String(url || '').startsWith('blob:'))
+        );
+        currentSession.previewObjectUrls = (currentSession.previewObjectUrls || [])
+            .filter(url => !failedPreviewUrls.has(url));
+        requestFiles.forEach(file => {
+            if (String(file.previewUrl || '').startsWith('blob:')) {
+                URL.revokeObjectURL(file.previewUrl);
+                file.previewUrl = '';
+            }
+        });
+        cachedHistoryData = cachedHistoryData.filter(item => item.id !== clientReportId);
+        delete activeTaskPayloads[clientReportId];
+        currentSession.isGenerating = false;
+        currentSession.status = "IDLE";
+        currentSession.taskStatus = "";
+        currentSession.waitingLabel = "Đang đối soát và suy luận dữ liệu...";
+        currentSession.reportId = null;
+        currentSession.abortController = null;
+        currentSession.streamBuffer = "";
+        currentSession.fullMarkdownText = "";
+        if (createdSession && previousActiveSessionId && session_store[previousActiveSessionId]) {
+            const sessionIndex = chatSessions.indexOf(currentSession);
+            if (sessionIndex >= 0) chatSessions.splice(sessionIndex, 1);
+            delete session_store[currentSession.id];
+            if (activeSessionId === currentSession.id) {
+                activeSessionId = null;
+                switchChatSession(previousActiveSessionId);
+            }
+        } else {
+            currentSession.title = getUniqueSessionTitle(
+                previousSessionTitle || `Phiên kiểm duyệt #${chatSessions.length}`,
+                currentSession.id
+            );
+        }
+        persistHistoryCache();
+        syncActiveSessionGeneratingUI();
+        renderChatSessionsTabs();
+    };
     const preflightChatBox = document.getElementById('chatBox');
     if (preflightChatBox) preflightChatBox.scrollTop = preflightChatBox.scrollHeight;
 
@@ -3291,8 +3560,7 @@ async function send(forceSend = false) {
             if (dedupRes.ok) {
                 const dedupData = await dedupRes.json();
                 if (dedupData.duplicate_found) {
-                    preflightMessage.remove();
-                    preflightBotMessage.remove();
+                    cleanupPendingRequest();
                     releaseGlobalAIRequestReservation();
                     showDeduplicationModal(dedupData);
                     return;
@@ -3309,45 +3577,10 @@ async function send(forceSend = false) {
         }
     }
 
-    // GÁN HOẶC KHỞI TẠO PHIÊN KIỂM DUYỆT ĐỘC LẬP
-    let currentSession = null;
-    if (activeSessionId) {
-        const activeSess = session_store[activeSessionId];
-        if (activeSess && !activeSess.isGenerating && !activeSess.reportId && !activeSess.messagesHtml) {
-            currentSession = activeSess;
-        }
-    }
-
-    if (!currentSession) {
-        currentSession = createNewChatSession(true);
-    }
-
-    const sessionTitle = generateSessionTitle(
-        prompt,
-        requestUrls,
-        requestFiles,
-        requestUrlTitles
-    );
-    currentSession.title = sessionTitle;
-    renderChatSessionsTabs();
-
-    showDemo();
-
-    const clientRequestId = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-        ? crypto.randomUUID()
-        : `${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
-    const clientReportId = `fact_${Date.now()}_${clientRequestId}`;
-    currentSession.isGenerating = true;
-    currentSession.status = "PROCESSING";
     currentSession.taskStatus = "PROCESSING";
     currentSession.waitingLabel = "Đang xử lý yêu cầu kiểm duyệt...";
-    currentSession.reportId = clientReportId;
-    currentSession.requestGeneration += 1;
-    currentSession.abortController = new AbortController();
-    currentSession.streamBuffer = "";
-    currentSession.fullMarkdownText = "";
-    currentSession.historySnapshotRendered = false;
-    updateChatGeneratingUI(true);
+    botBubble.innerHTML = renderSessionWaitingState(currentSession);
+    persistSessionBubble(currentSession, botBubble.id, botBubble);
     renderChatSessionsTabs();
 
     let ownsReportDetail = false;
@@ -3358,16 +3591,8 @@ async function send(forceSend = false) {
         showToast("Không thể khởi tạo phiên kiểm duyệt. Vui lòng thử lại.", "fa-solid fa-triangle-exclamation");
     }
     if (!ownsReportDetail) {
-        preflightMessage.remove();
-        preflightBotMessage.remove();
+        cleanupPendingRequest();
         releaseGlobalAIRequestReservation();
-        currentSession.isGenerating = false;
-        currentSession.status = "IDLE";
-        currentSession.taskStatus = "";
-        currentSession.reportId = null;
-        currentSession.abortController = null;
-        syncActiveSessionGeneratingUI();
-        renderChatSessionsTabs();
         return;
     }
     activeWorkspaceReportId = clientReportId;
@@ -3376,144 +3601,21 @@ async function send(forceSend = false) {
     releaseGlobalAIRequestReservation();
     renderChatSessionsTabs();
 
-    activeTaskPayloads[clientReportId] = {
-        id: clientReportId,
-        prompt: prompt,
-        urls: [...requestUrls],
-        url_titles: requestUrlTitles,
-        files: [...requestFiles],
-        pasted_images: requestPastedImages.map(image => image.base64),
-        reused_media: [],
-        ocr_text: "",
-        user_display: prompt || (requestFiles.length ? requestFiles[0].name : "Kiểm duyệt dữ liệu")
-    };
-
-    const messagesBox = document.getElementById('messagesContainer');
-    messagesBox.removeAttribute('data-loaded-id');
-    const chatScrollContainer = document.getElementById('chatBox');
-
-    const userMsg = document.createElement('div');
-    userMsg.className = 'message user-msg';
-    userMsg.id = `user-msg-${clientReportId}`;
-
-    let mediaHtml = `<div class="user-preview-container" id="user-media-${clientReportId}">`;
-    const imgFiles = requestFiles.filter(f => f.type.startsWith('image/'));
-    const videoFiles = requestFiles.filter(f => f.type.startsWith('video/'));
-    const audioFiles = requestFiles.filter(f => f.type.startsWith('audio/'));
-    const docFiles = requestFiles.filter(f => !f.type.startsWith('image/') && !f.type.startsWith('video/') && !f.type.startsWith('audio/'));
-
-    if (imgFiles.length > 0) {
-        imgFiles.forEach(f => {
-            mediaHtml += `
-                <div class="user-media-item-wrapper">
-                    <img src="${f.previewUrl}" class="user-media-item" onclick="openMediaLightbox('${f.previewUrl}', 'image')" alt="Ảnh" />
-                </div>`;
-        });
-    }
-    requestPastedImages.forEach(image => {
-        mediaHtml += `
-            <div class="user-media-item-wrapper">
-                <img src="${image.base64}" class="user-media-item" onclick="openMediaLightbox('${image.base64}', 'image')" alt="${escapeHtml(image.filename)}" />
-            </div>`;
-    });
-    if (videoFiles.length > 0) {
-        videoFiles.forEach(f => { mediaHtml += `<video src="${f.previewUrl}" controls class="user-video-item"></video>`; });
-    }
-    if (audioFiles.length > 0) {
-        audioFiles.forEach(f => {
-            mediaHtml += `<div style="padding:6px; background:var(--bg-surface); border:1px solid var(--border); border-radius:8px;">
-                <div style="font-size:0.72rem; color:var(--text-secondary); font-weight:600; margin-bottom:4px;">
-                    <i class="fa-solid fa-microphone-lines"></i> ${escapeHtml(f.name)}
-                </div>
-                <audio controls src="${f.previewUrl}" style="width:100%; height:32px;"></audio>
-            </div>`;
-        });
-    }
-    if (docFiles.length > 0) {
-        mediaHtml += `<div style="display:flex; flex-wrap:wrap; gap:6px;">`;
-        docFiles.forEach(f => { mediaHtml += `<div style="background:rgba(255,255,255,0.12); padding:5px 8px; border-radius:6px; font-size:0.76rem;"><i class="fa-solid fa-file"></i> ${escapeHtml(f.name)}</div>`; });
-        mediaHtml += `</div>`;
-    }
-    mediaHtml += '</div>';
-
-    const userContentHtml = `
-    <div class="user-bubble-wrapper" id="user-bubble-wrapper-${clientReportId}">
-        ${mediaHtml}
-        <div class="user-msg-text" id="user-text-${clientReportId}">
-            ${renderUserPromptWithPills(prompt, requestUrls, [], requestUrlTitles)}
-        </div>
-        <div class="user-msg-footer" id="user-footer-${clientReportId}">
-            <button type="button" class="user-edit-btn" onclick="startEditUserPrompt('${clientReportId}')" title="Chỉnh sửa câu hỏi này">
-                <i class="fa-solid fa-pen"></i> <span>Sửa</span>
-            </button>
-        </div>
-        <div class="user-edit-form" id="user-edit-form-${clientReportId}" style="display:none;">
-            <div class="user-edit-attachments" id="user-edit-attachments-${clientReportId}"></div>
-            <textarea class="user-edit-textarea" id="user-edit-input-${clientReportId}" placeholder="Chỉnh sửa câu hỏi..." oninput="autoResizeTextarea(this)"></textarea>
-            <div class="user-edit-actions">
-                <button type="button" class="user-edit-btn-cancel" onclick="cancelEditUserPrompt('${clientReportId}')">Hủy</button>
-                <button type="button" class="user-edit-btn-submit" onclick="submitEditUserPrompt('${clientReportId}')">
-                    <i class="fa-solid fa-paper-plane"></i> <span>Lưu & Gửi</span>
-                </button>
-            </div>
-        </div>
-    </div>`;
-
-    userMsg.innerHTML = `<div class="bubble">${userContentHtml}</div>`;
-    preflightMessage.remove();
-    preflightBotMessage.remove();
-    messagesBox.appendChild(userMsg);
-
-    const now = new Date();
-    const timeStr = now.getFullYear() + '-' +
-        String(now.getMonth() + 1).padStart(2, '0') + '-' +
-        String(now.getDate()).padStart(2, '0') + ' ' +
-        String(now.getHours()).padStart(2, '0') + ':' +
-        String(now.getMinutes()).padStart(2, '0') + ':' +
-        String(now.getSeconds()).padStart(2, '0');
-
-    const initialLog = {
-        id: clientReportId,
-        timestamp: timeStr,
-        status: "PROCESSING",
-        query: prompt || "Kiểm duyệt dữ liệu",
-        query_input: prompt || "Kiểm duyệt dữ liệu",
-        session_title: sessionTitle,
-        raw_prompt: prompt,
-        urls: [...requestUrls],
-        url_titles: requestUrlTitles,
-        media: [],
-        sources_verified: [],
-        report_summary: "⏳ Đang xử lý đối soát thực tế và phân tích kỹ thuật số..."
-    };
-    cachedHistoryData.unshift(initialLog);
-    performClientSearchHistory(document.getElementById('historySearchInput')?.value.trim() || "");
-
-    const formData = new FormData();
-    formData.append('report_id', clientReportId);
-    formData.append('prompt', prompt);
-    formData.append('urls', JSON.stringify(requestUrls));
-    formData.append('url_titles', JSON.stringify(requestUrlTitles));
-    formData.append('reused_media', JSON.stringify([]));
-    formData.append('pasted_images', JSON.stringify(requestPastedImages.map(image => image.base64)));
-    requestFiles.forEach(f => formData.append('files', f));
-
+    currentSession.previewObjectUrls = [
+        ...new Set([
+            ...(currentSession.previewObjectUrls || []),
+            ...requestFiles
+                .map(file => file.previewUrl)
+                .filter(url => String(url || '').startsWith('blob:'))
+        ])
+    ];
     input.value = '';
     attachedFiles = [];
     attachedUrls = [];
     window.__pastedImages = window.__pastedImages.filter(image => image.stateKey !== 'chat');
     renderPreviews();
-
-    const botMsg = document.createElement('div');
-    botMsg.className = 'message bot-msg';
-    botMsg.id = `bot-msg-${clientReportId}`;
-    const botBubble = document.createElement('div');
-    botBubble.className = 'bubble markdown-body';
-    botBubble.id = `bot-bubble-${clientReportId}`;
-    botBubble.innerHTML = renderSessionWaitingState(currentSession);
-    botMsg.appendChild(botBubble);
-    messagesBox.appendChild(botMsg);
-    chatScrollContainer.scrollTop = chatScrollContainer.scrollHeight;
+    const chatScrollContainer = document.getElementById('chatBox');
+    if (chatScrollContainer) chatScrollContainer.scrollTop = chatScrollContainer.scrollHeight;
 
     let assignedReportId = clientReportId;
     const targetSessionRef = currentSession;
@@ -3992,9 +4094,6 @@ function removeUserEditAttachment(reportId, kind, index) {
     if (!payload || !Number.isInteger(index) || index < 0) return;
     const collection = payload[kind];
     if (!Array.isArray(collection) || index >= collection.length) return;
-    if (kind === "files" && collection[index].previewUrl) {
-        URL.revokeObjectURL(collection[index].previewUrl);
-    }
     const removedValue = collection[index];
     collection.splice(index, 1);
     if (kind === "urls") {
@@ -4544,11 +4643,14 @@ async function loadHistoryItemToChatDirect(item, targetSessionOverride = null) {
     }
 
     const workspaceSession = historySession;
-    workspaceSession.title = item.session_title || generateSessionTitle(
-        item.raw_prompt || item.query || item.query_input || "",
-        item.urls,
-        item.media,
-        item.url_titles
+    workspaceSession.title = getUniqueSessionTitle(
+        item.session_title || generateSessionTitle(
+            item.raw_prompt || item.query || item.query_input || "",
+            item.urls,
+            item.media,
+            item.url_titles
+        ),
+        workspaceSession.id
     );
     renderChatSessionsTabs();
     const workspaceHolder = workspaceSession ? `session:${workspaceSession.id}` : "workspace:default";
@@ -4720,7 +4822,10 @@ async function loadHistoryItemToChatDirect(item, targetSessionOverride = null) {
             workspaceSession.streamBuffer = item.full_report || item.ai_analysis || item.report_summary || "";
             workspaceSession.fullMarkdownText = workspaceSession.streamBuffer;
             workspaceSession.messagesHtml = messagesBox.innerHTML;
-            workspaceSession.title = `Lịch sử: ${generateSessionTitle(cleanHistoryQueryText(item.query || item.query_input) || "Bài kiểm duyệt")}`;
+            workspaceSession.title = getUniqueSessionTitle(
+                `Lịch sử: ${generateSessionTitle(cleanHistoryQueryText(item.query || item.query_input) || "Bài kiểm duyệt")}`,
+                workspaceSession.id
+            );
             renderChatSessionsTabs();
         }
         const renderedUserMessage = document.getElementById(`user-msg-${item.id}`);
@@ -6613,6 +6718,38 @@ function renderHistoryStatusBadge(status) {
     return `<span class="status-badge status-badge-completed"><i class="fa-solid fa-circle-check"></i> 🟢 Đã hoàn thành</span>`;
 }
 
+function historyTitleRepeatsQuery(title, query) {
+    const normalizedTitle = normalizeSessionTitleKey(title);
+    const normalizedQuery = normalizeSessionTitleKey(query);
+    if (!normalizedTitle || !normalizedQuery) return false;
+    if (normalizedTitle === normalizedQuery) return true;
+
+    const shorter = normalizedTitle.length <= normalizedQuery.length
+        ? normalizedTitle
+        : normalizedQuery;
+    const longer = shorter === normalizedTitle ? normalizedQuery : normalizedTitle;
+    if (shorter.length >= 8 && longer.includes(shorter)) {
+        return shorter.length / longer.length >= 0.82;
+    }
+
+    if (Math.max(normalizedTitle.length, normalizedQuery.length) > 100) return false;
+    let previousRow = Array.from({ length: normalizedQuery.length + 1 }, (_, index) => index);
+    for (let titleIndex = 1; titleIndex <= normalizedTitle.length; titleIndex += 1) {
+        const currentRow = [titleIndex];
+        for (let queryIndex = 1; queryIndex <= normalizedQuery.length; queryIndex += 1) {
+            currentRow[queryIndex] = Math.min(
+                currentRow[queryIndex - 1] + 1,
+                previousRow[queryIndex] + 1,
+                previousRow[queryIndex - 1] +
+                    (normalizedTitle[titleIndex - 1] === normalizedQuery[queryIndex - 1] ? 0 : 1)
+            );
+        }
+        previousRow = currentRow;
+    }
+    return previousRow[normalizedQuery.length] /
+        Math.max(normalizedTitle.length, normalizedQuery.length) <= 0.1;
+}
+
 function renderHistoryList(historyData, searchKeyword = "") {
     const container = document.getElementById('historyListContainer');
     if (!container) return;
@@ -6655,6 +6792,8 @@ function renderHistoryList(historyData, searchKeyword = "") {
                     mediaArr,
                     item.url_titles
                 ));
+                const showSessionTitle = sessionTitle &&
+                    !historyTitleRepeatsQuery(sessionTitle, cleanContent);
 
                 const mediaCount = mediaArr.length;
                 const hasAudio = mediaArr.some(m => m && m.type === 'audio');
@@ -6737,7 +6876,7 @@ function renderHistoryList(historyData, searchKeyword = "") {
                         <span class="credibility-score-banner"><i class="fa-solid fa-star" style="color:#fbbf24;"></i> Thang điểm: <strong>${escapeHtml(String(meta.display_score))}</strong></span>
                     </div>
 
-                    <div class="history-session-title">${escapeHtml(sessionTitle)}</div>
+                    ${showSessionTitle ? `<div class="history-session-title">${escapeHtml(sessionTitle)}</div>` : ''}
                     <div class="history-query-quote" title="Nội dung đầu vào">${renderUserPromptWithPills(cleanContent, item.urls, item.sources_verified, item.url_titles)}</div>
 
                     <div class="history-card-footer">
@@ -8298,6 +8437,12 @@ async function loadInstructionMarkdown() {
 /* ==============================================================================
    31. FILE, CAMERA, PASTE, PREVIEW HANDLERS
    ============================================================================== */
+function revokePreviewObjectUrl(url) {
+    if (typeof url === "string" && url.startsWith("blob:")) {
+        URL.revokeObjectURL(url);
+    }
+}
+
 async function filesSelected(event) {
     const files = Array.from(event.target.files);
     for (const file of files) {
@@ -8305,26 +8450,16 @@ async function filesSelected(event) {
             alert(`Đã đạt giới hạn tối đa ${currentLimits.max_files} tệp tin!`);
             break;
         }
-        if (file.type.startsWith('image/')) {
-            const reader = new FileReader();
-            reader.onload = async (e) => {
-                const compressed = await compressImageBase64(e.target.result);
-                file.previewUrl = compressed;
-                attachedFiles.push(file);
-                renderPreviews();
-            };
-            reader.readAsDataURL(file);
-        } else {
-            file.previewUrl = URL.createObjectURL(file);
-            attachedFiles.push(file);
-            renderPreviews();
-        }
+        file.previewUrl = URL.createObjectURL(file);
+        attachedFiles.push(file);
+        renderPreviews();
     }
     event.target.value = '';
 }
 
 function removeFile(index) {
-    attachedFiles.splice(index, 1);
+    const [removedFile] = attachedFiles.splice(index, 1);
+    revokePreviewObjectUrl(removedFile?.previewUrl);
     renderPreviews();
 }
 
