@@ -354,7 +354,7 @@ class SecurityAndRateLimitMiddleware(BaseHTTPMiddleware):
         }:
             return Response(status_code=status.HTTP_404_NOT_FOUND)
 
-        exempt_paths = ["/api/ping", "/healthz", "/health", "/favicon.ico"]
+        exempt_paths = ["/api/ping", "/healthz", "/health", "/favicon.ico", "/robots.txt", "/sitemap.xml"]
         is_static = (
             path.startswith("/uploads/")
             or path.startswith("/static/")
@@ -3174,6 +3174,43 @@ def get_instruction():
     else:
         content = "# 📘 HƯỚNG DẪN SỬ DỤNG - FACTAI SHIELD\n\nQuy trình kiểm duyệt 3 bước."
     return Response(content=content, media_type="text/markdown; charset=utf-8", headers={"Cache-Control": "no-cache"})
+
+## Code thêm robots.txt và sitemap.xml
+@app.api_route("/robots.txt", methods=["GET", "HEAD"], include_in_schema=False)
+def get_robots_txt():
+    robots_path = os.path.join(APP_DIR, "robots.txt")
+    if os.path.isfile(robots_path):
+        return FileResponse(robots_path, media_type="text/plain; charset=utf-8")
+    fallback_robots = (
+        "User-agent: *\n"
+        "Allow: /\n"
+        "Allow: /static/\n"
+        "Disallow: /api/\n"
+        "Disallow: /uploads/\n"
+        "Sitemap: https://factaishield.dpdns.org/sitemap.xml\n"
+    )
+    return Response(content=fallback_robots, media_type="text/plain; charset=utf-8")
+
+
+@app.api_route("/sitemap.xml", methods=["GET", "HEAD"], include_in_schema=False)
+def get_sitemap_xml():
+    sitemap_path = os.path.join(APP_DIR, "sitemap.xml")
+    if os.path.isfile(sitemap_path):
+        return FileResponse(sitemap_path, media_type="application/xml; charset=utf-8")
+    return Response(status_code=404)
+
+
+@app.api_route("/favicon.ico", methods=["GET", "HEAD"], include_in_schema=False)
+def get_favicon():
+    svg_icon = (
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'>"
+        "<path fill='#06b6d4' d='M256 0c4.6 0 9.2 1 13.4 2.9L457.7 82.8"
+        "c11.9 5.2 19.6 16.9 19.6 29.8C477.3 268.4 384.8 440.6 269 508.4"
+        "c-8.1 4.7-17.9 4.7-26 0C127.2 440.6 34.7 268.4 34.7 112.6"
+        "c0-12.9 7.7-24.6 19.6-29.8L242.6 2.9C246.8 1 251.4 0 256 0z'/></svg>"
+    )
+    return Response(content=svg_icon, media_type="image/svg+xml")
+## Code mới
 
 if __name__ == "__main__":
     import uvicorn

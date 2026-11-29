@@ -1,0 +1,11 @@
+User-agent: *
+Allow: /
+Allow: /static/
+
+# Chặn bot cào API nội bộ, thư mục tệp người dùng tải lên và mã nguồn bảo vệ
+Disallow: /api/
+Disallow: /uploads/
+Disallow: /client_src/
+Disallow: /scripts/
+
+Sitemap: https://factaishield.dpdns.org/sitemap.xml
