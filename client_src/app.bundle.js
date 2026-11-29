@@ -5793,7 +5793,7 @@ async function askFollowupQuestion(reportId, questionText, isModal = false, targ
 
     let fullText = "";
     const renderScheduler = createStreamRenderScheduler(() => {
-        aiMsg.innerHTML = formatSearchSources(fullText, verifiedSources);
+        aiMsg.innerHTML = formatSearchSources(fullText);
         chatBox.scrollTop = chatBox.scrollHeight;
     }, 60);
     try {
@@ -5837,16 +5837,12 @@ async function askFollowupQuestion(reportId, questionText, isModal = false, targ
         }
         fullText += decoder.decode();
         renderScheduler.flush();
-        aiMsg.innerHTML = formatSearchSources(
-            appendVerifiedSourcesMarkdown(fullText, verifiedSources),
-            verifiedSources
-        );
+        aiMsg.innerHTML = formatSearchSources(fullText);
     } catch (err) {
         if (err.name === 'AbortError') {
             renderScheduler.cancel();
             aiMsg.innerHTML = formatSearchSources(
-                appendVerifiedSourcesMarkdown(fullText || "*(Đã dừng tạo phản hồi)*", verifiedSources),
-                verifiedSources
+                fullText || "*(Đã dừng tạo phản hồi)*"
             );
         } else {
             renderScheduler.cancel();

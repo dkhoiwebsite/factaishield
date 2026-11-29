@@ -2005,6 +2005,7 @@ async def followup_endpoint(
             nonlocal slot_acquired
             response_started_at = time.perf_counter()
             first_token_at = None
+            sources_appendix = []
             try:
                 async for chunk in core.followup_ai_engine(
                     report_id=req.report_id,
@@ -2012,6 +2013,14 @@ async def followup_endpoint(
                     report_context=req.report_context,
                     user_settings=user_cfg
                 ):
+                    if sources_appendix:
+                        sources_appendix.append(chunk)
+                        continue
+                    if isinstance(chunk, str) and chunk.startswith(
+                        "\n\n---SOURCES_JSON---\n"
+                    ):
+                        sources_appendix.append(chunk)
+                        continue
                     if first_token_at is None and chunk:
                         first_token_at = time.perf_counter()
                     yield chunk
@@ -2027,6 +2036,8 @@ async def followup_endpoint(
                     f"**Thời gian hoàn tất:** "
                     f"{completed_at - response_started_at:.2f} giây\n"
                 )
+                if sources_appendix:
+                    yield "".join(sources_appendix)
             except asyncio.CancelledError:
                 raise
             finally:

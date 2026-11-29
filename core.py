@@ -385,11 +385,15 @@ def _build_runtime_system_prompt(
     output_format_prompt: Optional[str],
     request_received_at: datetime.datetime,
     additional_instructions: str = "",
+    *,
+    include_output_format: bool = True,
 ) -> str:
     prompt = config.CORE_SYSTEM_PROMPT
     if additional_instructions.strip():
         prompt = f"{prompt}\n\n{additional_instructions.strip()}"
     prompt = _refresh_prompt_temporal_context(prompt, request_received_at)
+    if not include_output_format:
+        return prompt
     output_format = config.resolve_output_format_prompt(output_format_prompt)
     return f"{prompt}\n\n{output_format}"
 
@@ -4649,23 +4653,29 @@ async def followup_ai_engine(
     needs_new_search = any(
         marker in normalized_question for marker in external_markers
     ) or not any(marker in normalized_question for marker in internal_markers)
+    sources = [] if needs_new_search else list(source_items)
+    if needs_new_search:
+        context = re.sub(
+            r"\[Nguồn\s+#?(\d+)\]",
+            r"[Nguồn báo cáo gốc \1]",
+            context,
+        )
     if not api_key:
         yield "\n\n> Vui lòng cấu hình OpenRouter API Key trong Cài đặt.\n"
-        yield _serialize_sources_json(source_items, max(1, len(source_items)))
+        yield _serialize_sources_json(sources, max(1, len(sources)))
         return
     if needs_new_search and not original_query and not context:
         yield (
             "\n\n> Không thể xác minh dữ kiện mới vì không có truy vấn gốc "
             "hoặc nội dung báo cáo để neo phạm vi tìm kiếm.\n"
         )
-        yield _serialize_sources_json(source_items, max(1, len(source_items)))
+        yield _serialize_sources_json(sources, max(1, len(sources)))
         return
     if needs_new_search and not exa_key:
         yield "\n\n> Vui lòng cấu hình Exa API Key trong Cài đặt để xác minh dữ kiện mới.\n"
-        yield _serialize_sources_json(source_items, max(1, len(source_items)))
+        yield _serialize_sources_json(sources, max(1, len(sources)))
         return
     client = create_openrouter_client(api_key)
-    sources = list(source_items)
     try:
         agent_result = {
             "run_id": "",
@@ -4712,7 +4722,8 @@ async def followup_ai_engine(
         }
         original_source_context = "\n".join(
             (
-                f"[Nguồn {source.get('index', index)}] "
+                f"[{'Nguồn báo cáo gốc' if needs_new_search else 'Nguồn'} "
+                f"{source.get('index', index)}] "
                 f"{source.get('title') or 'Nguồn không có tiêu đề'} | "
                 f"URL: {source.get('url') or source.get('uri') or 'không có'} | "
                 "Phân loại: "
@@ -4725,31 +4736,40 @@ async def followup_ai_engine(
             "CẤM tuyệt đối chêm chữ Hán/Trung/Nhật/Hàn hoặc từ tiếng Anh mô tả vào "
             "câu văn. Chỉ giữ nguyên trích dẫn chính xác từ người dùng/tiêu đề nguồn, "
             "tên riêng và thuật ngữ thật sự cần thiết kèm giải thích tiếng Việt. "
-            "Trả lời trực tiếp, chỉ tập trung vào câu hỏi tiếp nối. "
-            "Luôn dùng riêng truy vấn/tuyên bố gốc, toàn văn báo cáo gốc và nguồn của "
-            "chính báo cáo để trả lời; không thay thế chúng bằng bối cảnh chung. "
+            "Trả lời trực tiếp, chỉ tập trung vào câu hỏi tiếp nối. Đây là hỏi đáp "
+            "về báo cáo đã có, không tạo báo cáo kiểm duyệt mới hoặc dùng bố cục "
+            "5 mục. Chỉ nhắc lại kết luận, nhãn hoặc điểm số khi câu hỏi yêu cầu "
+            "hoặc cần thiết để giải thích. "
+            "Dùng truy vấn gốc và toàn văn báo cáo để hiểu bối cảnh; không thay thế "
+            "câu hỏi tiếp nối bằng bối cảnh chung. "
             "Nhận xét cụ thể từng [Nguồn N] khi được hỏi về uy tín/độ tin cậy; phân "
             "biệt cơ quan chính thức, báo chí, mạng xã hội và web phổ thông, đồng thời "
             "nêu giới hạn: loại trang không chứng minh độ chính xác của nội dung. "
-            "Không bịa nguồn hoặc khẳng định nguồn đã xác minh điều báo cáo không nêu. "
-            "Mọi trích dẫn phải là một thẻ riêng [Nguồn N], không dùng dấu #, không gộp "
-            "nhiều số; số phải khớp nguồn trong báo cáo gốc hoặc danh sách nguồn."
+            "Không bịa nguồn hoặc khẳng định nguồn đã xác minh điều báo cáo không nêu."
         )
         if needs_new_search:
             prompt += (
-                " Đây là yêu cầu tìm dữ kiện mới: phân biệt rõ [Nguồn N] của báo cáo "
-                "gốc với nguồn tra cứu bổ sung; chỉ trích dẫn nguồn bổ sung cho dữ kiện "
-                "mới và không để kết quả tìm kiếm chung chung lấn át tuyên bố gốc. "
-                "Chỉ dùng đúng số của nguồn trong danh sách được cung cấp."
+                " Đây là yêu cầu tìm dữ kiện mới. Chỉ dùng kết quả Exa và danh sách "
+                "nguồn của lượt tìm kiếm hiện tại để hỗ trợ dữ kiện mới; chỉ trích dẫn "
+                "nguồn Exa này bằng [Nguồn N], bắt đầu từ 1. Các thẻ [Nguồn báo cáo gốc N] "
+                "chỉ là ngữ cảnh lịch sử, tuyệt đối không dùng để chứng minh hoặc trích "
+                "dẫn dữ kiện mới. Không để kết quả tìm kiếm chung chung lấn át tuyên bố gốc."
             )
             prompt += (
                 f"\n\n{config.EXA_SOURCE_READING_POLICY}\n"
                 f"{config.SEARCH_EVIDENCE_POLICY}"
             )
+        else:
+            prompt += (
+                " Đây là câu hỏi nội tại về báo cáo hiện có. Dùng nội dung và danh sách "
+                "nguồn của báo cáo gốc; mọi trích dẫn phải là thẻ riêng [Nguồn N] với "
+                "số khớp đúng nguồn trong báo cáo."
+            )
         prompt = _build_runtime_system_prompt(
-            settings.get("output_format_prompt"),
+            None,
             received_at,
             prompt,
+            include_output_format=False,
         )
         user_content = [{
             "type": "text",
@@ -4801,7 +4821,7 @@ async def followup_ai_engine(
         output_filter = VietnameseCJKOutputFilter([
             question,
             original_query,
-            *(str(source.get("title") or "") for source in source_items),
+            *(str(source.get("title") or "") for source in sources),
         ])
         try:
             async for chunk in stream:

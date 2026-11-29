@@ -179,7 +179,10 @@ class FollowupSourceTests(unittest.IsolatedAsyncioTestCase):
                     report_context="Báo cáo gốc",
                     original_query="Tuyên bố gốc",
                     original_sources=[source],
-                    user_settings={"api_key": "test-key"},
+                    user_settings={
+                        "api_key": "test-key",
+                        "output_format_prompt": "Định dạng báo cáo tùy chỉnh",
+                    },
                 )
             ]
 
@@ -213,9 +216,9 @@ class FollowupSourceTests(unittest.IsolatedAsyncioTestCase):
         system_messages = [message for message in stream_messages if message["role"] == "system"]
         self.assertEqual(len(system_messages), 1)
         self.assertTrue(system_messages[0]["content"].startswith(config.CORE_SYSTEM_PROMPT))
-        self.assertTrue(
-            system_messages[0]["content"].endswith(config.DEFAULT_OUTPUT_FORMAT_PROMPT)
-        )
+        self.assertNotIn(config.OUTPUT_FORMAT_SECTION_MARKER, system_messages[0]["content"])
+        self.assertNotIn("Định dạng báo cáo tùy chỉnh", system_messages[0]["content"])
+        self.assertIn("Trả lời trực tiếp", system_messages[0]["content"])
         followup_user_text = "\n".join(
             item.get("text", "")
             for item in stream_messages[1]["content"]
@@ -232,6 +235,135 @@ class FollowupSourceTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(source_json[0]["index"], 1)
         client.close.assert_awaited_once()
+
+    async def test_external_followup_uses_only_sources_from_current_exa_search(self):
+        original_source = {
+            "index": 1,
+            "title": "Nguồn của phiên kiểm tra cũ",
+            "url": "https://old.example/unrelated",
+        }
+        agent_result = {
+            "run_id": "run-followup",
+            "structured": {
+                "claim_target": "Chức vụ hiện tại của Jensen Huang",
+                "verification_status": "verified",
+                "current_fact_summary": "Kết quả tra cứu mới.",
+            },
+            "text": "",
+            "grounding": [{
+                "field": "current_role",
+                "citations": [{
+                    "title": "Hồ sơ Jensen Huang",
+                    "url": "https://exa.example/jensen",
+                }],
+            }],
+        }
+        client = SimpleNamespace(close=AsyncMock())
+        stream_messages = []
+
+        async def search_stream(_client, _model, messages, **_kwargs):
+            stream_messages.extend(messages)
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(
+                content="Theo kết quả mới, Jensen Huang giữ chức vụ được nêu [Nguồn 1].",
+            ))])
+
+        with (
+            patch.object(core, "create_openrouter_client", return_value=client),
+            patch.object(
+                core.exa_search,
+                "run_exa_agent",
+                new=AsyncMock(return_value=agent_result),
+            ),
+            patch.object(core, "_legacy_completion_stream_retry", new=search_stream),
+        ):
+            chunks = [
+                chunk async for chunk in core.followup_ai_engine(
+                    report_id="report-1",
+                    question="Jensen Huang hiện giữ chức vụ gì?",
+                    report_context="Báo cáo cũ dẫn [Nguồn 1].",
+                    original_query="Tuyên bố của phiên kiểm tra cũ",
+                    original_sources=[original_source],
+                    user_settings={
+                        "api_key": "test-key",
+                        "exa_api_key": "test-exa-key",
+                    },
+                )
+            ]
+
+        user_content = stream_messages[1]["content"]
+        report_context_text = user_content[0]["text"]
+        exa_evidence_text = user_content[1]["text"]
+        serialized_sources = json.loads(
+            "".join(chunks).rsplit("---SOURCES_JSON---\n", 1)[1].strip()
+        )
+        self.assertIn("[Nguồn báo cáo gốc 1]", report_context_text)
+        self.assertNotIn("[Nguồn 1]", report_context_text)
+        self.assertIn(
+            "[Nguồn 1] | Hồ sơ Jensen Huang | https://exa.example/jensen",
+            exa_evidence_text,
+        )
+        self.assertNotIn("old.example", exa_evidence_text)
+        self.assertIn("chỉ trích dẫn nguồn Exa", stream_messages[0]["content"])
+        self.assertEqual(
+            [(source["index"], source["url"]) for source in serialized_sources],
+            [(1, "https://exa.example/jensen")],
+        )
+        client.close.assert_awaited_once()
+
+    async def test_followup_stream_places_sources_json_after_timing_footer(self):
+        async def fake_followup_stream(**_kwargs):
+            yield "Câu trả lời [Nguồn 1]."
+            yield '\n\n---SOURCES_JSON---\n[{"index":1,"url":"https://exa.example/source"}]'
+
+        request = main.Request({
+            "type": "http",
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/api/followup",
+            "raw_path": b"/api/followup",
+            "query_string": b"",
+            "headers": [],
+            "client": ("127.0.0.1", 1234),
+            "server": ("testserver", 80),
+        })
+
+        with (
+            patch.object(main, "_load_current_user_for_request", return_value={"id": "user-1"}),
+            patch.object(
+                main,
+                "_run_with_database",
+                return_value=(True, "", {"api_key": "test-key"}),
+            ),
+            patch.object(
+                main,
+                "_acquire_ai_slot_with_retry",
+                new=AsyncMock(return_value=True),
+            ),
+            patch.object(main, "_release_ai_slot_safely") as release_slot,
+            patch.object(core, "followup_ai_engine", new=fake_followup_stream),
+        ):
+            response = await main.followup_endpoint(
+                main.schemas.FollowupRequest(
+                    report_id="report-1",
+                    question="Câu hỏi",
+                ),
+                request,
+            )
+            chunks = [
+                chunk async for chunk in response.body_iterator
+            ]
+
+        body = "".join(
+            chunk.decode("utf-8") if isinstance(chunk, bytes) else str(chunk)
+            for chunk in chunks
+        )
+        self.assertLess(body.index("⏱️ TTFT:"), body.index("---SOURCES_JSON---"))
+        self.assertEqual(
+            json.loads(body.rsplit("---SOURCES_JSON---", 1)[1].strip()),
+            [{"index": 1, "url": "https://exa.example/source"}],
+        )
+        release_slot.assert_called_once()
 
 
 class AvatarApiTests(unittest.IsolatedAsyncioTestCase):
