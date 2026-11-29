@@ -229,7 +229,7 @@ def convert_to_wav_16khz_mono(input_bytes: bytes, input_ext: str = "mp3") -> byt
                 wav_file.setsampwidth(STANDARD_SAMPLE_WIDTH)
                 wav_file.setframerate(STANDARD_SAMPLE_RATE)
 
-                for frame in container.decode(audio=audio_stream.index):
+                for frame in container.decode(audio_stream):
                     write_resampled_frames(resampler.resample(frame))
                     if frames_written >= max_output_frames:
                         break
@@ -266,6 +266,19 @@ def extract_audio_from_video_ffmpeg(video_bytes: bytes, video_ext: str = "mp4") 
     tmp_in_path = None
     tmp_out_path = None
     ffmpeg_error = "ffmpeg không khả dụng."
+    pyav_error = ""
+
+    def cleanup_temp_files():
+        for path in (tmp_in_path, tmp_out_path):
+            if path and os.path.exists(path):
+                try:
+                    os.unlink(path)
+                except OSError as cleanup_error:
+                    print(
+                        f"[VIDEO AUDIO WARN]: Không xóa được tệp tạm "
+                        f"{path}: {cleanup_error}"
+                    )
+
     try:
         with tempfile.NamedTemporaryFile(suffix=f".{clean_ext}", delete=False) as tmp_in:
             tmp_in.write(video_bytes)
@@ -292,6 +305,7 @@ def extract_audio_from_video_ffmpeg(video_bytes: bytes, video_ext: str = "mp4") 
             with open(tmp_out_path, "rb") as f_in:
                 wav_bytes = f_in.read()
             print(f"[FFMPEG DEMUX] Đã bóc tách audio từ video ({len(wav_bytes)} bytes WAV).")
+            cleanup_temp_files()
             return wav_bytes
         else:
             ffmpeg_error = "ffmpeg không tạo được WAV hợp lệ."
@@ -305,80 +319,88 @@ def extract_audio_from_video_ffmpeg(video_bytes: bytes, video_ext: str = "mp4") 
     except Exception as e:
         ffmpeg_error = str(e)
         print(f"[FFMPEG DEMUX WARN]: {e}")
-    finally:
-        for p in (tmp_in_path, tmp_out_path):
-            if p and os.path.exists(p):
-                try:
-                    os.unlink(p)
-                except Exception:
-                    pass
 
     try:
         import av
+        sources = [io.BytesIO(video_bytes)]
+        if tmp_in_path and clean_ext in {"mp4", "mov"}:
+            sources.append(tmp_in_path)
 
-        with av.open(io.BytesIO(video_bytes), mode="r") as container:
-            audio_stream = next(
-                (stream for stream in container.streams if stream.type == "audio"),
-                None,
-            )
-            if audio_stream is None:
-                print("[VIDEO AUDIO] Video không có track audio.")
-                return None
+        for source in sources:
+            try:
+                with av.open(source, mode="r") as container:
+                    audio_stream = next(
+                        (stream for stream in container.streams if stream.type == "audio"),
+                        None,
+                    )
+                    if audio_stream is None:
+                        print("[VIDEO AUDIO] Video không có track audio.")
+                        cleanup_temp_files()
+                        return None
 
-            sample_width = STANDARD_SAMPLE_WIDTH
-            channels = STANDARD_CHANNELS
-            sample_format = {1: "u8", 2: "s16", 4: "s32"}.get(sample_width)
-            channel_layout = {1: "mono", 2: "stereo"}.get(channels)
-            if not sample_format or not channel_layout:
-                raise ValueError("Cấu hình sample width hoặc số kênh không được hỗ trợ.")
+                    sample_width = STANDARD_SAMPLE_WIDTH
+                    channels = STANDARD_CHANNELS
+                    sample_format = {1: "u8", 2: "s16", 4: "s32"}.get(sample_width)
+                    channel_layout = {1: "mono", 2: "stereo"}.get(channels)
+                    if not sample_format or not channel_layout:
+                        raise ValueError("Cấu hình sample width hoặc số kênh không được hỗ trợ.")
 
-            resampler = av.AudioResampler(
-                format=sample_format,
-                layout=channel_layout,
-                rate=STANDARD_SAMPLE_RATE,
-            )
-            output = io.BytesIO()
-            max_frames = int(STANDARD_SAMPLE_RATE * MAX_DURATION_SECONDS)
-            frames_written = 0
-            bytes_per_frame = channels * sample_width
+                    resampler = av.AudioResampler(
+                        format=sample_format,
+                        layout=channel_layout,
+                        rate=STANDARD_SAMPLE_RATE,
+                    )
+                    output = io.BytesIO()
+                    max_frames = int(STANDARD_SAMPLE_RATE * MAX_DURATION_SECONDS)
+                    frames_written = 0
+                    bytes_per_frame = channels * sample_width
 
-            with wave.open(output, "wb") as wav_file:
-                wav_file.setnchannels(channels)
-                wav_file.setsampwidth(sample_width)
-                wav_file.setframerate(STANDARD_SAMPLE_RATE)
+                    with wave.open(output, "wb") as wav_file:
+                        wav_file.setnchannels(channels)
+                        wav_file.setsampwidth(sample_width)
+                        wav_file.setframerate(STANDARD_SAMPLE_RATE)
 
-                def write_frames(frames):
-                    nonlocal frames_written
-                    for frame in frames:
-                        remaining = max_frames - frames_written
-                        if remaining <= 0:
-                            return
-                        frame_bytes = frame.to_ndarray().tobytes()
-                        frame_count = len(frame_bytes) // bytes_per_frame
-                        frame_bytes = frame_bytes[:remaining * bytes_per_frame]
-                        wav_file.writeframes(frame_bytes)
-                        frames_written += min(frame_count, remaining)
+                        def write_frames(frames):
+                            nonlocal frames_written
+                            for frame in frames:
+                                remaining = max_frames - frames_written
+                                if remaining <= 0:
+                                    return
+                                pcm = np.asarray(frame.to_ndarray()).astype(
+                                    "<i2", copy=False
+                                )
+                                frame_bytes = pcm.tobytes()
+                                frame_count = len(frame_bytes) // bytes_per_frame
+                                frame_bytes = frame_bytes[:remaining * bytes_per_frame]
+                                wav_file.writeframes(frame_bytes)
+                                frames_written += min(frame_count, remaining)
 
-                for decoded_frame in container.decode(audio=audio_stream.index):
-                    write_frames(resampler.resample(decoded_frame))
-                    if frames_written >= max_frames:
-                        break
-                if frames_written < max_frames:
-                    write_frames(resampler.resample(None))
+                        for decoded_frame in container.decode(audio_stream):
+                            write_frames(resampler.resample(decoded_frame))
+                            if frames_written >= max_frames:
+                                break
+                        if frames_written < max_frames:
+                            write_frames(resampler.resample(None))
 
-            wav_bytes = output.getvalue()
-            if len(wav_bytes) >= 44:
-                print(f"[PYAV DEMUX] Đã bóc tách audio từ video ({len(wav_bytes)} bytes WAV).")
-                return wav_bytes
-            raise ValueError("PyAV không tạo được dữ liệu âm thanh.")
+                    wav_bytes = output.getvalue()
+                    if len(wav_bytes) >= 44:
+                        print(
+                            f"[PYAV DEMUX] Đã bóc tách audio từ video "
+                            f"({len(wav_bytes)} bytes WAV)."
+                        )
+                        cleanup_temp_files()
+                        return wav_bytes
+                    raise ValueError("PyAV không tạo được dữ liệu âm thanh.")
+            except Exception as e:
+                pyav_error = str(e)
+                print(f"[PYAV DEMUX WARN]: Lỗi giải mã video/audio: {e}")
     except ImportError:
         print("[PYAV DEMUX WARN]: PyAV chưa được cài đặt.")
-    except Exception as e:
-        print(f"[PYAV DEMUX WARN]: Lỗi giải mã video/audio: {e}")
 
     if PYDUB_AVAILABLE:
         try:
-            segment = AudioSegment.from_file(io.BytesIO(video_bytes), format=clean_ext)
+            source = tmp_in_path or io.BytesIO(video_bytes)
+            segment = AudioSegment.from_file(source, format=clean_ext)
             segment = (
                 segment.set_frame_rate(STANDARD_SAMPLE_RATE)
                 .set_channels(STANDARD_CHANNELS)
@@ -391,6 +413,7 @@ def extract_audio_from_video_ffmpeg(video_bytes: bytes, video_ext: str = "mp4") 
             wav_bytes = output.getvalue()
             if len(wav_bytes) >= 44:
                 print(f"[PYDUB DEMUX] Đã bóc tách audio từ video ({len(wav_bytes)} bytes WAV).")
+                cleanup_temp_files()
                 return wav_bytes
             raise ValueError("pydub không tạo được dữ liệu âm thanh.")
         except Exception as e:
@@ -398,6 +421,10 @@ def extract_audio_from_video_ffmpeg(video_bytes: bytes, video_ext: str = "mp4") 
     else:
         print("[PYDUB DEMUX WARN]: pydub chưa được cài đặt.")
 
+    cleanup_temp_files()
+
+    if pyav_error:
+        ffmpeg_error = f"{ffmpeg_error}; PyAV: {pyav_error}"
     error_message = f"Không thể giải mã track audio ({ffmpeg_error})."
     print(f"[VIDEO AUDIO ERROR]: {error_message}")
     raise RuntimeError(error_message)

@@ -272,16 +272,6 @@ Bạn là trợ lý kiểm chứng thông tin FactAI Shield. Phân tích khách 
 - Khi chỉ thẩm định tính chân thực của ảnh do người dùng gửi, quan sát trực tiếp là bằng chứng sơ cấp; không cần tra cứu web và không xem việc thiếu nguồn web là thiếu bằng chứng thị giác.
 - Đường dẫn do người dùng gửi là nội dung cần thẩm định, không tự nó là nguồn xác nhận độc lập. Ưu tiên nguồn chính thức, độc lập và không coi nội dung đăng lại là đối chiếu chéo.
 
-=== ĐỐI CHIẾU CÂU CHỮ VÀ NGUỒN ===
-- Đối chiếu từng mệnh đề, tên riêng, chữ tiếng Việt, con số, đơn vị, điều kiện và mốc thời gian với phần kết quả hiện hành và các luận điểm đã kiểm tra.
-- Mỗi dữ kiện được hỗ trợ phải có thẻ nguồn riêng `[Nguồn N]`, không dùng dấu `#` hoặc gộp nhiều số. Số nguồn phải khớp đúng danh sách nguồn được cung cấp.
-- Mức độ liên quan của nguồn không đồng nghĩa với độ chính xác tuyệt đối. Ưu tiên nguồn chính thức, độc lập và có ngày hiệu lực rõ ràng.
-
-=== QUY TẮC ĐỌC KẾT QUẢ TRA CỨU ===
-- Dùng phần tổng hợp và các nguồn được cung cấp; không giả định đã đọc toàn văn nếu chỉ có trích đoạn, và không tự thêm dữ kiện.
-- Khi chưa đủ bằng chứng, thông tin chưa được xác minh hoặc nguồn mâu thuẫn, nêu rõ giới hạn và chọn 🟡 [CHƯA THỂ XÁC ĐỊNH] hoặc 🔵 [ĐÚNG MỘT PHẦN] khi phù hợp.
-- Đường dẫn do người dùng gửi là nội dung cần kiểm tra; hãy đối chiếu với nguồn độc lập khác.
-
 === QUY CHIẾU THỜI GIAN VÀ ĐỘ MỚI EXA ===
 - Mốc kiểm chứng là thời điểm máy chủ nhận prompt; dùng mốc thời gian động được bổ sung ở phần quy chiếu thời gian khi xử lý yêu cầu.
 - Phân biệt ngày xảy ra sự kiện, ngày xuất bản/cập nhật và ngày bắt đầu hiệu lực. Với thay đổi địa giới, chức vụ, luật, giá hoặc số liệu, nêu trạng thái mới, tình trạng trước đó và ngày hiệu lực.
@@ -447,6 +437,9 @@ AUDIO_VIDEO_ANALYSIS_POLICY = """=== PHÂN TÍCH ÂM THANH VÀ VIDEO ===
 - Keyframe được lấy mẫu đều trên toàn thời lượng nhưng không bao phủ mọi frame. Chỉ mô tả điều quan sát được tại các timestamp được cung cấp; không khẳng định sự kiện ở khoảng không có mẫu.
 - Đối chiếu lời thoại, người/hành động nhìn thấy và bối cảnh khi dữ liệu thực sự cho phép. Không khẳng định danh tính, lip-sync hoặc mốc thời gian chính xác nếu bằng chứng không đủ.
 - Transcript, chỉ số âm học và dấu hiệu cắt ghép là tín hiệu hỗ trợ có thể sai; không tự chúng chứng minh TTS/deepfake hay tính xác thực.
+- Nếu header cho biết video không có track audio, nói rõ không có dữ liệu âm thanh để phân tích.
+- Nếu track audio đã giải mã nhưng không nhận diện được lời nói rõ ràng, nói rõ giới hạn nhận dạng; không kết luận video không có lời thoại.
+- Khi có hồ sơ âm học, hãy sử dụng các chỉ số thực sự được cung cấp. Nếu hồ sơ không tạo được, nêu rõ trạng thái đó thay vì suy đoán.
 - Nếu transcript/metric thiếu hoặc xử lý media lỗi, nêu giới hạn thay vì bịa nội dung."""
 
 # ------------------------------------------------------------------------------

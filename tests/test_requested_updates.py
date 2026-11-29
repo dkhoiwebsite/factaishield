@@ -21,6 +21,35 @@ import audio_transcriber
 
 
 class GatekeeperPermissiveFactCheckTests(unittest.IsolatedAsyncioTestCase):
+    async def test_gatekeeper_forwards_seed_to_openrouter(self):
+        response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
+            content=json.dumps({
+                "decision": "allow",
+                "category": None,
+                "is_checkable": True,
+                "reason": "",
+                "agent_query": "Kiểm chứng dữ liệu",
+                "atomic_claims": ["Dữ liệu kiểm tra"],
+                "is_time_sensitive": False,
+            })
+        ))])
+        openrouter = AsyncMock(return_value=response)
+
+        with patch.object(
+            core,
+            "_create_openrouter_completion_with_reasoning_fallback",
+            new=openrouter,
+        ):
+            await core.gatekeeper_and_planning(
+                client=object(),
+                model_name=config.OPENROUTER_MODEL,
+                user_content=[{"type": "text", "text": "Dữ liệu kiểm tra"}],
+                request_text="Dữ liệu kiểm tra",
+                seed=123456,
+            )
+
+        self.assertEqual(openrouter.await_args.args[1]["seed"], 123456)
+
     def test_questions_and_sensitive_fact_checks_are_not_heuristic_spam(self):
         question = "Có đúng là chính sách mới đã được ban hành?"
         self.assertFalse(core.is_non_propositional_fact_check_input(question))
@@ -181,6 +210,23 @@ class FollowupSourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("https://example.com/claim", serialized)
         self.assertIn("[Nguồn 1]", str(stream_messages))
         self.assertNotIn("[Nguồn #1]", str(stream_messages))
+        system_messages = [message for message in stream_messages if message["role"] == "system"]
+        self.assertEqual(len(system_messages), 1)
+        self.assertTrue(system_messages[0]["content"].startswith(config.CORE_SYSTEM_PROMPT))
+        self.assertTrue(
+            system_messages[0]["content"].endswith(config.DEFAULT_OUTPUT_FORMAT_PROMPT)
+        )
+        followup_user_text = "\n".join(
+            item.get("text", "")
+            for item in stream_messages[1]["content"]
+            if isinstance(item, dict) and item.get("type") == "text"
+        )
+        self.assertIn("NGỮ CẢNH TIẾP NỐI", followup_user_text)
+        self.assertEqual(stream_options[0]["temperature"], 0.2)
+        self.assertEqual(
+            stream_options[0]["seed"],
+            core._stable_generation_seed("Tuyên bố gốc\nGiải thích kết luận trong báo cáo này"),
+        )
         source_json = json.loads(
             stream_output.split("---SOURCES_JSON---\n", 1)[1]
         )
@@ -322,6 +368,7 @@ class WhisperFallbackTests(unittest.IsolatedAsyncioTestCase):
         }
         report_messages = []
         stream_options = []
+        gatekeeper_mock = AsyncMock(return_value=plan)
 
         async def report_stream(_client, model, messages, **kwargs):
             self.assertEqual(model, config.OPENROUTER_MODEL)
@@ -345,7 +392,7 @@ class WhisperFallbackTests(unittest.IsolatedAsyncioTestCase):
                 core, "normalize_input_data", new=AsyncMock(return_value=normalized)
             ),
             patch.object(
-                core, "gatekeeper_and_planning", new=AsyncMock(return_value=plan)
+                core, "gatekeeper_and_planning", new=gatekeeper_mock
             ),
             patch.object(
                 core.exa_search, "run_exa_agent",
@@ -372,7 +419,7 @@ class WhisperFallbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sources[0]["index"], 1)
         self.assertEqual(sources[0]["url"], "https://example.com/source")
         self.assertNotIn("[Nguồn #1]", output)
-        self.assertIn("thẻ riêng [Nguồn N]", report_messages[0]["content"])
+        self.assertIn("thẻ riêng `[Nguồn N]`", report_messages[0]["content"])
         self.assertNotIn("[Nguồn #N]", report_messages[0]["content"])
         self.assertNotIn("thinking trace", output)
         self.assertEqual(output.count("---THINKING_START---"), 1)
@@ -383,13 +430,35 @@ class WhisperFallbackTests(unittest.IsolatedAsyncioTestCase):
             output.index("# 🛡️ BÁO CÁO"),
         )
         self.assertEqual(stream_options[0]["max_tokens"], 3072)
-        self.assertEqual(stream_options[0]["temperature"], 0.7)
+        self.assertEqual(stream_options[0]["temperature"], 0.2)
+        self.assertEqual(
+            stream_options[0]["seed"],
+            core._stable_generation_seed("Tuyên bố"),
+        )
+        self.assertEqual(
+            gatekeeper_mock.await_args.kwargs["seed"],
+            core._stable_generation_seed("Tuyên bố"),
+        )
+        system_messages = [message for message in report_messages if message["role"] == "system"]
+        self.assertEqual(len(system_messages), 1)
+        self.assertTrue(system_messages[0]["content"].startswith(config.CORE_SYSTEM_PROMPT))
+        self.assertTrue(
+            system_messages[0]["content"].endswith(config.DEFAULT_OUTPUT_FORMAT_PROMPT)
+        )
+        self.assertEqual(report_messages[0], system_messages[0])
+        synthesis_user_text = "\n".join(
+            item.get("text", "")
+            for item in report_messages[1]["content"]
+            if isinstance(item, dict) and item.get("type") == "text"
+        )
+        self.assertIn("KẾT QUẢ TRA CỨU ĐÃ VIỆT HÓA", synthesis_user_text)
+        self.assertNotIn("KẾT QUẢ TRA CỨU ĐÃ VIỆT HÓA", system_messages[0]["content"])
         self.assertEqual(
             stream_options[0]["extra_body"],
             {"reasoning": {"enabled": True, "exclude": True}},
         )
         self.assertIn(
-            "Viết thẳng báo cáo Markdown 5 mục",
+            "viết thẳng báo cáo Markdown 5 mục",
             report_messages[0]["content"],
         )
         self.assertIn(

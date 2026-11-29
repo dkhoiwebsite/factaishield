@@ -5712,11 +5712,19 @@
             z-index: 30001;
             pointer-events: auto;
         }
+        .guided-tour-shade {
+            position: fixed;
+            z-index: 0;
+            background: rgba(2, 6, 23, 0.72);
+            pointer-events: none;
+            will-change: transform;
+        }
         .guided-tour-spotlight {
             position: fixed;
+            z-index: 0;
             border: 2px solid var(--accent-cyan);
             border-radius: 12px;
-            box-shadow: 0 0 0 9999px rgba(2, 6, 23, 0.72), 0 0 24px rgba(34, 211, 238, 0.42);
+            box-shadow: 0 0 18px rgba(34, 211, 238, 0.34);
             pointer-events: none;
             transition: none;
         }
@@ -5726,6 +5734,16 @@
             inset: 0;
             background: rgba(2, 6, 23, 0.72);
             pointer-events: none;
+        }
+        .guided-tour-active #bgParticleCanvas,
+        .guided-tour-active .studio-hero-particles {
+            display: none !important;
+        }
+        .guided-tour-active *,
+        .guided-tour-active *::before,
+        .guided-tour-active *::after {
+            backdrop-filter: none !important;
+            -webkit-backdrop-filter: none !important;
         }
         .guided-tour-stable-target,
         .guided-tour-stable-target * {
@@ -5837,6 +5855,13 @@
             font-size: 0.8rem;
             font-weight: 700;
             cursor: pointer;
+            user-select: none;
+            -webkit-user-select: none;
+            caret-color: transparent;
+        }
+        .guided-tour-controls button::before,
+        .guided-tour-controls button::after {
+            content: none !important;
         }
         .guided-tour-controls button:focus-visible {
             outline: 2px solid var(--accent-cyan);
@@ -7439,6 +7464,7 @@
             section.isConnected
             && section.offsetParent !== null
             && document.body.classList.contains("poster-mode")
+            && !document.body.classList.contains("guided-tour-active")
             && poster
             && getComputedStyle(poster).display !== "none"
         );

@@ -91,17 +91,53 @@ class VideoTimelineTests(unittest.TestCase):
         self.assertEqual(normalized_text.count("acoustic details"), 500)
         self.assertLess(len(normalized_text), 40000)
 
+    def test_context_budget_preserves_video_transcript_and_profile_over_frames(self):
+        transcript = "=== BẢN GỠ BĂNG LỜI THOẠI ===\n" + "spoken words " * 900
+        profile = (
+            "=== HỒ SƠ GIÁM ĐỊNH TÍN HIỆU ÂM THANH ===\n"
+            + "acoustic details " * 500
+        )
+        content = []
+        for frame_number in range(16):
+            content.extend([
+                {"type": "text", "text": f"[ẢNH KEYFRAME #{frame_number + 1}]"},
+                {"type": "image_url", "image_url": {"url": str(frame_number)}},
+            ])
+        content.extend([
+            {"type": "text", "text": transcript},
+            {"type": "text", "text": profile},
+        ])
+
+        fitted_content, _ = core._fit_context_to_token_budget(
+            "system prompt", content, "", max_tokens=14000
+        )
+
+        fitted_text = "\n".join(
+            item["text"] for item in fitted_content if item.get("type") == "text"
+        )
+        fitted_frames = [
+            item for item in fitted_content if item.get("type") == "image_url"
+        ]
+        self.assertIn(transcript, fitted_text)
+        self.assertIn(profile, fitted_text)
+        self.assertLess(len(fitted_frames), 16)
+
     def test_video_audio_uses_pyav_when_ffmpeg_cli_is_missing(self):
         class FakeFrame:
             def to_ndarray(self):
                 return np.array([[1000, -1000, 2000, -2000]], dtype=np.int16)
 
         class FakeStream:
-            type = "audio"
-            index = 0
+            def __init__(self, stream_type, index):
+                self.type = stream_type
+                self.index = index
+
+        video_stream = FakeStream("video", 0)
+        audio_stream = FakeStream("audio", 1)
+        decoded_streams = []
 
         class FakeContainer:
-            streams = [FakeStream()]
+            streams = [video_stream, audio_stream]
 
             def __enter__(self):
                 return self
@@ -110,8 +146,17 @@ class VideoTimelineTests(unittest.TestCase):
                 return False
 
             def decode(self, audio):
-                self.audio_index = audio
+                decoded_streams.append(audio)
                 return [FakeFrame()]
+
+        opened_paths = []
+
+        def fake_open(source, **_kwargs):
+            if isinstance(source, io.BytesIO):
+                raise OSError("MP4 demux requires a file seek")
+            opened_paths.append(source)
+            self.assertTrue(os.path.isfile(source))
+            return FakeContainer()
 
         class FakeResampler:
             def __init__(self, **_kwargs):
@@ -121,7 +166,7 @@ class VideoTimelineTests(unittest.TestCase):
                 return [frame] if frame is not None else []
 
         fake_av = types.SimpleNamespace(
-            open=lambda *_args, **_kwargs: FakeContainer(),
+            open=fake_open,
             AudioResampler=FakeResampler,
         )
         with (
@@ -137,6 +182,15 @@ class VideoTimelineTests(unittest.TestCase):
             self.assertEqual(wav_file.getnchannels(), 1)
             self.assertEqual(wav_file.getframerate(), 16000)
             self.assertEqual(wav_file.getnframes(), 4)
+        self.assertEqual(len(opened_paths), 1)
+        self.assertEqual(len(decoded_streams), 1)
+        self.assertIs(decoded_streams[0], audio_stream)
+
+    def test_video_keyframe_configuration_matches_documented_budget(self):
+        self.assertEqual(config.VIDEO_KEYFRAME_MIN_COUNT, 16)
+        self.assertEqual(config.VIDEO_KEYFRAME_MAX_COUNT, 32)
+        self.assertGreaterEqual(config.VIDEO_KEYFRAME_COUNT, 16)
+        self.assertLessEqual(config.VIDEO_KEYFRAME_COUNT, 32)
 
     def test_video_sampling_ignores_three_frame_override_and_cleans_temp_file(self):
         captures = []
@@ -210,6 +264,28 @@ class VideoTimelineTests(unittest.TestCase):
         self.assertIn("Số keyframe trích xuất: 16", content[0]["text"])
         self.assertIn("[00:00 -> 00:01] spoken words", content[-3]["text"])
         self.assertEqual(transcript, "recognized speech")
+
+    def test_video_audio_track_status_and_acoustic_profile_are_retained_without_speech(self):
+        with (
+            patch.object(main, "extract_video_keyframes_with_timestamps", return_value=[]),
+            patch.object(main.audio_transcriber, "extract_audio_from_video_ffmpeg", return_value=b"wav"),
+            patch.object(
+                main.audio_transcriber,
+                "process_audio_input_with_timestamps",
+                return_value=("", [], "Hồ sơ âm học đầy đủ", {}),
+            ),
+        ):
+            content, transcript = main.process_uploaded_file(
+                "quiet.mp4", b"video", "video/mp4"
+            )
+
+        text_content = "\n".join(
+            item["text"] for item in content if item.get("type") == "text"
+        )
+        self.assertEqual(transcript, "")
+        self.assertIn("đã giải mã được track audio", text_content.lower())
+        self.assertIn("không nhận diện được lời thoại rõ ràng", text_content.lower())
+        self.assertIn("Hồ sơ âm học đầy đủ", text_content)
 
     def test_gatekeeper_gets_four_spread_out_frames_not_the_full_video_set(self):
         content = [{"type": "text", "text": "video header"}]

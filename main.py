@@ -2254,6 +2254,7 @@ def process_uploaded_file(file_name: str, content: bytes, content_type: str) -> 
         transcript_video = ""
         timestamped_segments: List[Dict[str, Any]] = []
         profile_text = ""
+        audio_analysis_error = ""
 
         if video_audio_wav:
             try:
@@ -2264,16 +2265,35 @@ def process_uploaded_file(file_name: str, content: bytes, content_type: str) -> 
                         language=config.AUDIO_TRANSCRIPTION_LANGUAGE
                     )
             except Exception as ex:
+                audio_analysis_error = f"Không phân tích được track audio: {ex}"
                 print(f"[VIDEO AUDIO PROCESS ERROR]: {ex}")
 
         extracted_text = transcript_video or ""
+        if video_audio_wav:
+            video_audio_status = "Đã giải mã được track audio."
+            video_audio_status += (
+                " Đã nhận diện lời thoại."
+                if transcript_video.strip()
+                else " Có track audio nhưng không nhận diện được lời thoại rõ ràng."
+            )
+            video_audio_status += (
+                " Đã tạo hồ sơ âm học."
+                if profile_text.strip()
+                else f" Hồ sơ âm học không khả dụng{': ' + audio_analysis_error if audio_analysis_error else '.'}"
+            )
+        else:
+            video_audio_status = (
+                video_audio_error
+                if video_audio_error
+                else "Video không có track audio."
+            )
 
         header_text = (
             f"=== 🎥 DỮ LIỆU VIDEO ĐÃ ĐƯỢC PHÂN TÁCH ĐA PHƯƠNG THỨC: {safe_name} ===\n"
             f"- Tổng thời lượng ước tính: {total_duration_sec:.1f} giây\n"
             f"- Số keyframe trích xuất: {len(keyframes)}\n"
             f"- Keyframe được lấy mẫu đều từ đầu đến cuối video; đây không phải phân tích mọi frame.\n"
-            f"- Trạng thái audio: {('Đã tách được track audio' if video_audio_wav else video_audio_error or 'Video không có track audio')}\n"
+            f"- Trạng thái audio: {video_audio_status}\n"
             f"\n"
             f"⚠️ **HƯỚNG DẪN PHÂN TÍCH ĐỐI SOÁT CHÉO (CROSS-MODAL FORENSICS):**\n"
             f"- Bạn đang XEM các khung hình ảnh (keyframes) bên dưới, mỗi khung có timestamp cụ thể.\n"
@@ -2307,12 +2327,18 @@ def process_uploaded_file(file_name: str, content: bytes, content_type: str) -> 
         else:
             parts.append(_openai_text_content(
                 "\n=== 📝 BẢN GỠ BĂNG LỜI THOẠI ===\n"
-                "(Không nhận diện được lời thoại rõ ràng. Có thể là nhạc nền, tiếng ồn hoặc audio không có tiếng người.)\n"
+                "(Có track audio nhưng không nhận diện được lời thoại rõ ràng; có thể là nhạc nền, tiếng ồn, tín hiệu nhỏ hoặc ngôn ngữ chưa nhận diện được.)\n"
                 "=== HẾT ===\n"
             ))
 
         if profile_text:
             parts.append(_openai_text_content(f"\n{profile_text}\n"))
+        elif video_audio_wav:
+            parts.append(_openai_text_content(
+                "\n=== HỒ SƠ ÂM HỌC ===\n"
+                f"{video_audio_status}\n"
+                "=== HẾT HỒ SƠ ÂM HỌC ===\n"
+            ))
 
         parts.append(_openai_text_content("\n=== 🏁 KẾT THÚC DỮ LIỆU VIDEO ĐA PHƯƠNG THỨC ===\n"))
 

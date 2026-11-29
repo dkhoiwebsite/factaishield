@@ -827,7 +827,7 @@ function initInteractiveParticleCanvas() {
     }
 
     function animateParticles(timestamp = 0) {
-        if (document.hidden) {
+        if (document.hidden || document.body.classList.contains('guided-tour-active')) {
             particleAnimationId = null;
             return;
         }
@@ -851,10 +851,18 @@ function initInteractiveParticleCanvas() {
     }
 
     function startAnimation() {
-        if (!document.hidden && particleAnimationId === null) {
+        if (!document.hidden
+            && !document.body.classList.contains('guided-tour-active')
+            && particleAnimationId === null) {
             particleAnimationId = requestAnimationFrame(animateParticles);
         }
     }
+
+    window.addEventListener('factai:guided-tour-start', () => {
+        if (particleAnimationId !== null) cancelAnimationFrame(particleAnimationId);
+        particleAnimationId = null;
+    });
+    window.addEventListener('factai:guided-tour-end', startAnimation);
 
     document.addEventListener('visibilitychange', () => {
         if (document.hidden && particleAnimationId !== null) {
@@ -1027,7 +1035,7 @@ async function syncAndParseAboutMarkdown() {
    12. AUTHENTICATION & RBAC
    ============================================================================== */
 async function checkAuthStatus(notifyBan = false) {
-    if (authStatusCheckInFlight) return;
+    if (activeGuidedTour || authStatusCheckInFlight) return;
     authStatusCheckInFlight = true;
     const requestRevision = authStatusRevision;
     let shouldRender = false;
@@ -1101,11 +1109,11 @@ async function checkAuthStatus(notifyBan = false) {
 }
 
 setInterval(() => {
-    if (currentUser && !document.hidden) checkAuthStatus(true);
+    if (currentUser && !document.hidden && !activeGuidedTour) checkAuthStatus(true);
 }, 3000);
 
 function refreshVisibleData() {
-    if (document.hidden) return;
+    if (document.hidden || activeGuidedTour) return;
     checkAuthStatus(true);
     if (document.getElementById('forumModal')?.style.display === 'flex') fetchForumData(true);
     if (document.getElementById('historyModal')?.style.display === 'flex') fetchHistoryData(true);
@@ -1119,7 +1127,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 async function refreshNotificationBadge() {
-    if (!currentUser) return;
+    if (!currentUser || activeGuidedTour) return;
     try {
         const response = await fetch(`${window.location.origin}/api/notifications`, {
             headers: { 'ngrok-skip-browser-warning': 'true', 'Cache-Control': 'no-cache' }
@@ -1164,6 +1172,7 @@ async function openInbox() {
 }
 
 async function loadInboxNotifications() {
+    if (activeGuidedTour) return;
     const list = document.getElementById('inboxNotificationList');
     if (!list) return;
 
@@ -1927,6 +1936,7 @@ function syncModelLabels(model) {
 }
 
 async function loadConfig() {
+    if (activeGuidedTour) return;
     try {
         const res = await fetch(`${window.location.origin}/api/config`, {
             headers: { 'ngrok-skip-browser-warning': 'true', 'Cache-Control': 'no-cache' }
@@ -5947,6 +5957,7 @@ async function submitDirectForumPost() {
 }
 
 async function fetchForumData(forceRefresh = false) {
+    if (activeGuidedTour) return cachedForumData;
     const requestSequence = ++forumFetchSequence;
     if (!forceRefresh) {
         try {
@@ -6002,7 +6013,9 @@ function openForumModal() {
     fetchForumData(true);
     if (forumRefreshTimer !== null) clearInterval(forumRefreshTimer);
     forumRefreshTimer = setInterval(() => {
-        if (document.getElementById('forumModal')?.style.display === 'flex') fetchForumData(true);
+        if (!activeGuidedTour && document.getElementById('forumModal')?.style.display === 'flex') {
+            fetchForumData(true);
+        }
     }, 15000);
 }
 
@@ -6637,6 +6650,7 @@ async function deleteForumCommentAction(commentId, postId, event) {
    27. HISTORY MANAGEMENT
    ============================================================================== */
 async function fetchHistoryData(forceRefresh = false) {
+    if (activeGuidedTour) return cachedHistoryData;
     const requestSequence = ++historyFetchSequence;
     if (!forceRefresh) {
         try {
@@ -6712,7 +6726,9 @@ function openHistoryModal() {
     fetchHistoryData(true);
     if (historyRefreshTimer !== null) clearInterval(historyRefreshTimer);
     historyRefreshTimer = setInterval(() => {
-        if (document.getElementById('historyModal')?.style.display === 'flex') fetchHistoryData(true);
+        if (!activeGuidedTour && document.getElementById('historyModal')?.style.display === 'flex') {
+            fetchHistoryData(true);
+        }
     }, 15000);
 }
 
@@ -8012,6 +8028,7 @@ function buildGuidedTourSteps() {
     add(6, 'Đóng Cài đặt', '#settingsModal .modal-header .fa-xmark', 'Chuyển sang phần tiếp theo sẽ đóng Cài đặt.', 'modal:settingsModal', { settingsTab: 'tab-quota' });
 
     if (currentUser) {
+        add(6, 'Quản lý tài khoản', '#accountModal', 'Xem thông tin hồ sơ và các tùy chọn bảo mật tài khoản.', 'modal:accountModal', { requiresAuth: true });
         add(6, 'Tổng quan Hộp thư thông báo', '#inboxModal', 'Tìm kiếm, lọc theo ngày và quản lý thông báo tài khoản.', 'modal:inboxModal', { requiresAuth: true });
         add(6, 'Tìm kiếm và lọc theo ngày', '#inboxKeyword', 'Lọc thông báo theo từ khóa và khoảng ngày nhận.', 'modal:inboxModal', { requiresAuth: true });
         add(6, 'Danh sách và xóa thông báo', '#inboxNotificationList', 'Mở thông báo liên quan hoặc xóa từng thông báo; thao tác thật bị khóa trong tour.', 'modal:inboxModal', { requiresAuth: true });
@@ -8086,6 +8103,15 @@ function applyTourScene(sceneName) {
     });
     const isPoster = sceneName === 'poster';
     const isSidebar = sceneName === 'sidebar-mobile' && isMobile;
+    if (sceneName === 'modal:accountModal' && currentUser) {
+        renderAvatarElement(document.getElementById('accModalAvatar'), currentUser);
+        document.getElementById('accModalUsername').textContent = currentUser.fullname
+            ? `${currentUser.fullname} (@${currentUser.username})`
+            : `@${currentUser.username}`;
+        document.getElementById('accModalEmail').textContent = currentUser.email || '';
+        document.getElementById('accModalCreated').textContent =
+            `Ngày tạo: ${currentUser.created_at || 'Mới khởi tạo'}`;
+    }
     document.body.classList.toggle('poster-mode', isPoster);
     if (sceneName === 'poster') {
         poster.style.display = 'flex';
@@ -8117,23 +8143,20 @@ function applyTourScene(sceneName) {
         overlay.style.display = 'none';
     }
 
-    if (activeGuidedTour && sceneName !== activeGuidedTour.activeScene) {
-        const tour = activeGuidedTour;
-        tour.activeScene = sceneName;
-        if (sceneName === 'modal:forumModal' && typeof fetchForumData === 'function') fetchForumData(true);
-        if (sceneName === 'modal:historyModal' && typeof fetchHistoryData === 'function') fetchHistoryData(true);
-        if (sceneName === 'modal:inboxModal' && typeof loadInboxNotifications === 'function') {
-            loadInboxNotifications();
-        }
-    }
+    if (activeGuidedTour) activeGuidedTour.activeScene = sceneName;
 }
 
 function scheduleGuidedTourPosition() {
     if (!activeGuidedTour || activeGuidedTour.positionFrame) return;
+    const tour = activeGuidedTour;
+    const renderGeneration = tour.renderGeneration;
     activeGuidedTour.positionFrame = requestAnimationFrame(() => {
-        if (!activeGuidedTour) return;
-        activeGuidedTour.positionFrame = 0;
+        if (activeGuidedTour !== tour) return;
+        tour.positionFrame = 0;
+        if (tour.renderGeneration !== renderGeneration) return;
         positionGuidedTourSpotlight();
+        tour.positionReady = true;
+        tour.layer.style.visibility = 'visible';
     });
 }
 
@@ -8148,7 +8171,13 @@ function tourViewport() {
 
 function scrollParentToTarget(target, card) {
     const { width, height, offsetTop } = tourViewport();
-    const cardHeight = Math.min(card.getBoundingClientRect().height || 220, height - 24);
+    const targetRect = target.getBoundingClientRect();
+    const viewportBottom = offsetTop + height;
+    if (targetRect.top >= offsetTop
+        && targetRect.bottom <= viewportBottom
+        && targetRect.left >= 0
+        && targetRect.right <= width) return;
+
     const parents = [];
     for (let parent = target.parentElement; parent; parent = parent.parentElement) {
         const style = getComputedStyle(parent);
@@ -8157,24 +8186,32 @@ function scrollParentToTarget(target, card) {
         const canScrollX = /(auto|scroll|overlay)/.test(style.overflowX)
             && parent.scrollWidth > parent.clientWidth + 1;
         if (canScrollY || canScrollX || parent === document.scrollingElement) {
-            parents.push({ element: parent, canScrollY, canScrollX });
+            const isRoot = parent === document.scrollingElement;
+            parents.push({
+                element: parent,
+                canScrollY,
+                canScrollX,
+                containerRect: isRoot
+                    ? { top: offsetTop, bottom: viewportBottom, left: 0, right: width }
+                    : parent.getBoundingClientRect(),
+                scrollTop: parent.scrollTop,
+                scrollLeft: parent.scrollLeft,
+                isRoot,
+            });
         }
     }
 
-    for (const { element, canScrollY, canScrollX } of parents) {
-        const isRoot = element === document.scrollingElement;
-        const containerRect = isRoot
-            ? { top: offsetTop, bottom: offsetTop + height, left: 0, right: width }
-            : element.getBoundingClientRect();
-        const targetRect = target.getBoundingClientRect();
+    const cardHeight = Math.min(card.getBoundingClientRect().height || 220, height - 24);
+    for (const parent of parents) {
+        const { element, canScrollY, canScrollX, containerRect, isRoot } = parent;
         const containerTop = Math.max(containerRect.top, offsetTop);
-        const containerBottom = Math.min(containerRect.bottom, offsetTop + height);
+        const containerBottom = Math.min(containerRect.bottom, viewportBottom);
         const room = Math.max(0, containerBottom - containerTop - targetRect.height - 24);
         const reserve = Math.min(cardHeight + 12, room / 2);
         const safeTop = containerTop + reserve + 12;
         const safeBottom = containerBottom - reserve - 12;
-        let scrollTop = element.scrollTop;
-        let scrollLeft = element.scrollLeft;
+        let scrollTop = parent.scrollTop;
+        let scrollLeft = parent.scrollLeft;
 
         if ((canScrollY || isRoot) && targetRect.height <= safeBottom - safeTop) {
             if (targetRect.top < safeTop) {
@@ -8193,8 +8230,17 @@ function scrollParentToTarget(target, card) {
                 scrollLeft += targetRect.right - (containerRect.right - 12);
             }
         }
-        if (scrollTop !== element.scrollTop || scrollLeft !== element.scrollLeft) {
-            element.scrollTo({ top: scrollTop, left: scrollLeft, behavior: 'instant' });
+        parent.nextScroll = { top: scrollTop, left: scrollLeft };
+    }
+
+    for (const parent of parents) {
+        if (parent.nextScroll
+            && (parent.nextScroll.top !== parent.scrollTop
+                || parent.nextScroll.left !== parent.scrollLeft)) {
+            parent.element.scrollTo({
+                ...parent.nextScroll,
+                behavior: 'instant',
+            });
         }
     }
 }
@@ -8204,64 +8250,69 @@ function positionGuidedTourSpotlight() {
     const tour = activeGuidedTour;
     const step = tour.steps[tour.index];
     const target = step.target ? document.querySelector(step.target) : null;
-    const card = tour.card;
-    const spotlight = tour.spotlight;
     const { width: vw, height: vh, offsetTop } = tourViewport();
-    card.style.width = `${Math.max(180, Math.min(460, vw - 20))}px`;
-    card.style.maxWidth = `${Math.max(180, vw - 20)}px`;
-    card.style.maxHeight = `calc(100dvh - 24px)`;
-    card.style.maxHeight = `${Math.max(100, vh - 24)}px`;
-    card.style.transform = 'none';
-    card.style.left = '10px';
-    card.style.top = `${offsetTop + 10}px`;
-    card.style.bottom = 'auto';
+    const targetRect = target?.getBoundingClientRect();
+    const cardRect = tour.card.getBoundingClientRect();
     if (!target) {
         tour.layer.classList.add('is-unfocused');
-        spotlight.style.display = 'none';
-        const cardW = card.getBoundingClientRect().width;
-        card.style.left = `${Math.max(10, (vw - cardW) / 2)}px`;
+        tour.spotlight.style.display = 'none';
+        tour.shades.forEach(shade => { shade.style.display = 'none'; });
+        tour.card.style.left = `${Math.max(10, (vw - cardRect.width) / 2)}px`;
+        tour.card.style.top = `${offsetTop + 10}px`;
         tour.firstPositioned = true;
         return;
     }
-    const rect = target.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) {
+    if (targetRect.width <= 0 || targetRect.height <= 0) {
         tour.layer.classList.add('is-unfocused');
-        spotlight.style.display = 'none';
+        tour.spotlight.style.display = 'none';
+        tour.shades.forEach(shade => { shade.style.display = 'none'; });
         tour.firstPositioned = true;
         return;
     }
-    tour.layer.classList.remove('is-unfocused');
-    spotlight.style.display = 'block';
-    const pad = 5;
-    const left = Math.max(4, Math.min(vw - 4, rect.left - pad));
-    const top = Math.max(offsetTop + 4, Math.min(offsetTop + vh - 4, rect.top - pad));
-    spotlight.style.left = `${left}px`;
-    spotlight.style.top = `${top}px`;
-    spotlight.style.width = `${Math.max(0, Math.min(vw - left - 4, rect.width + pad * 2))}px`;
-    spotlight.style.height = `${Math.max(0, Math.min(offsetTop + vh - top - 4, rect.height + pad * 2))}px`;
 
-    const cardRect = card.getBoundingClientRect();
+    tour.layer.classList.remove('is-unfocused');
+    const pad = 5;
+    const left = Math.max(4, Math.min(vw - 4, targetRect.left - pad));
+    const top = Math.max(offsetTop + 4, Math.min(offsetTop + vh - 4, targetRect.top - pad));
+    const right = Math.max(left, Math.min(vw - 4, targetRect.right + pad));
+    const bottom = Math.max(top, Math.min(offsetTop + vh - 4, targetRect.bottom + pad));
+    const placeShade = (shade, x, y, shadeWidth, shadeHeight) => {
+        shade.style.display = shadeWidth > 0 && shadeHeight > 0 ? 'block' : 'none';
+        shade.style.width = `${Math.max(0, shadeWidth)}px`;
+        shade.style.height = `${Math.max(0, shadeHeight)}px`;
+        shade.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    };
+    placeShade(tour.shades[0], 0, 0, vw, top);
+    placeShade(tour.shades[1], 0, top, left, bottom - top);
+    placeShade(tour.shades[2], right, top, vw - right, bottom - top);
+    placeShade(tour.shades[3], 0, bottom, vw, offsetTop + vh - bottom);
+    tour.spotlight.style.display = 'block';
+    tour.spotlight.style.left = `${left}px`;
+    tour.spotlight.style.top = `${top}px`;
+    tour.spotlight.style.width = `${right - left}px`;
+    tour.spotlight.style.height = `${bottom - top}px`;
+
     const cardW = cardRect.width;
     const cardH = cardRect.height;
-    const spaceBelow = vh - rect.bottom - 16;
-    const spaceAbove = rect.top - 16;
+    const spaceBelow = vh - targetRect.bottom - 16;
+    const spaceAbove = targetRect.top - 16;
     const isLargeModal = target.classList.contains('modal-overlay')
-        || (rect.width >= vw * 0.8 && rect.height >= vh * 0.75);
+        || (targetRect.width >= vw * 0.8 && targetRect.height >= vh * 0.75);
     const placeBelow = spaceBelow >= cardH + 12 || spaceBelow >= spaceAbove;
     let desiredTop = placeBelow
-        ? (spaceBelow >= cardH + 12 ? rect.bottom + 12 : offsetTop + vh - cardH - 12)
-        : rect.top - cardH - 12;
+        ? (spaceBelow >= cardH + 12 ? targetRect.bottom + 12 : offsetTop + vh - cardH - 12)
+        : targetRect.top - cardH - 12;
     if (isLargeModal && spaceBelow < cardH + 12 && spaceAbove < cardH + 12) {
-        desiredTop = rect.top + rect.height / 2 > offsetTop + vh / 2
+        desiredTop = targetRect.top + targetRect.height / 2 > offsetTop + vh / 2
             ? offsetTop + 12
             : offsetTop + vh - cardH - 12;
     }
     const maxTop = Math.max(offsetTop + 10, vh - cardH - 10);
     const topPosition = Math.max(offsetTop + 10, Math.min(maxTop, desiredTop));
-    const desiredLeft = (rect.left + rect.right - cardW) / 2;
+    const desiredLeft = (targetRect.left + targetRect.right - cardW) / 2;
     const leftPosition = Math.max(10, Math.min(Math.max(10, vw - cardW - 10), desiredLeft));
-    card.style.top = `${topPosition}px`;
-    card.style.left = `${leftPosition}px`;
+    tour.card.style.top = `${topPosition}px`;
+    tour.card.style.left = `${leftPosition}px`;
     tour.firstPositioned = true;
 }
 
@@ -8270,6 +8321,10 @@ function renderGuidedTourStep() {
     const tour = activeGuidedTour;
     const step = tour.steps[tour.index];
     const renderGeneration = ++tour.renderGeneration;
+    if (tour.positionFrame) {
+        cancelAnimationFrame(tour.positionFrame);
+        tour.positionFrame = 0;
+    }
     tour.positionReady = false;
     tour.layer.style.visibility = 'hidden';
     tour.positionedTargetNodes?.forEach(node => node.classList.remove('guided-tour-stable-target'));
@@ -8296,23 +8351,49 @@ function renderGuidedTourStep() {
             node.classList.add('guided-tour-stable-target');
             tour.positionedTargetNodes.push(node);
         }
-        scrollParentToTarget(target, tour.card);
-        requestAnimationFrame(() => requestAnimationFrame(() => {
+        tour.positionFrame = requestAnimationFrame(() => {
+            tour.positionFrame = 0;
             if (activeGuidedTour === tour && tour.renderGeneration === renderGeneration) {
-                positionGuidedTourSpotlight();
-                tour.positionReady = true;
-                tour.layer.style.visibility = 'visible';
+                scrollParentToTarget(target, tour.card);
+                scheduleGuidedTourPosition();
             }
-        }));
+        });
     } else {
-        requestAnimationFrame(() => requestAnimationFrame(() => {
+        tour.positionFrame = requestAnimationFrame(() => {
+            tour.positionFrame = 0;
             if (activeGuidedTour === tour && tour.renderGeneration === renderGeneration) {
-                positionGuidedTourSpotlight();
-                tour.positionReady = true;
-                tour.layer.style.visibility = 'visible';
+                scheduleGuidedTourPosition();
             }
-        }));
+        });
     }
+}
+
+function scheduleGuidedTourStepRender() {
+    if (!activeGuidedTour || activeGuidedTour.renderFrame) return;
+    const tour = activeGuidedTour;
+    if (tour.positionFrame) {
+        cancelAnimationFrame(tour.positionFrame);
+        tour.positionFrame = 0;
+    }
+    tour.layer.style.visibility = 'hidden';
+    tour.renderFrame = requestAnimationFrame(() => {
+        tour.renderFrame = 0;
+        if (activeGuidedTour === tour) renderGuidedTourStep();
+    });
+}
+
+function getGuidedTourScrollSnapshot(steps) {
+    const scrollableCandidates = new Set([document.scrollingElement]);
+    steps.forEach(step => {
+        let target = step.target ? document.querySelector(step.target) : null;
+        while (target && target !== document.body) {
+            scrollableCandidates.add(target);
+            target = target.parentElement;
+        }
+    });
+    return [...scrollableCandidates]
+        .filter(element => element instanceof Element)
+        .map(element => [element, element.scrollTop, element.scrollLeft]);
 }
 
 function startGuidedTour() {
@@ -8336,22 +8417,32 @@ function startGuidedTour() {
         overlayDisplay: document.getElementById('sidebarOverlay')?.style.display || '',
         settingsTab: document.querySelector('#settingsModal .tab-content.active')?.id,
         settingsButton: document.querySelector('#settingsModal .tab-btn.active')?.id,
+        accountAvatar: document.getElementById('accModalAvatar')?.cloneNode(true),
+        accountText: ['accModalUsername', 'accModalEmail', 'accModalCreated'].map(id => {
+            const element = document.getElementById(id);
+            return [element, element?.textContent || ''];
+        }),
         windowScroll: { x: window.scrollX, y: window.scrollY },
-        scrollPositions: [...document.querySelectorAll('body *')]
-            .filter(element => element.scrollHeight > element.clientHeight + 1
-                || element.scrollWidth > element.clientWidth + 1)
-            .map(element => [element, element.scrollTop, element.scrollLeft]),
+        scrollPositions: getGuidedTourScrollSnapshot(guidedTourSteps),
         formValues: [...document.querySelectorAll('input, textarea, select')]
             .map(element => [element, element.value, element.checked])
     };
     closeInstruction();
     document.documentElement.classList.add('guided-tour-scroll-instant');
+    document.body.classList.add('guided-tour-active');
+    window.dispatchEvent(new Event('factai:guided-tour-start'));
     const layer = document.createElement('div');
     layer.className = 'guided-tour-layer is-unfocused';
     layer.setAttribute('role', 'presentation');
     const spotlight = document.createElement('div');
     spotlight.className = 'guided-tour-spotlight';
     spotlight.setAttribute('aria-hidden', 'true');
+    const shades = Array.from({ length: 4 }, () => {
+        const shade = document.createElement('div');
+        shade.className = 'guided-tour-shade';
+        shade.setAttribute('aria-hidden', 'true');
+        return shade;
+    });
     const card = document.createElement('section');
     card.className = 'guided-tour-card';
     card.setAttribute('role', 'dialog');
@@ -8360,13 +8451,14 @@ function startGuidedTour() {
     card.style.top = `${tourViewport().offsetTop + 10}px`;
     card.innerHTML = '<div class="guided-tour-progress" aria-hidden="true"><span></span></div><div class="guided-tour-part"></div><div class="guided-tour-count"></div><h2 class="guided-tour-title"></h2><p class="guided-tour-description"></p><div class="guided-tour-controls"><button type="button" class="guided-tour-exit">Thoát</button><button type="button" class="guided-tour-previous">Trước</button><button type="button" class="guided-tour-next">Tiếp</button></div>';
     layer.style.visibility = 'hidden';
-    layer.append(spotlight, card);
+    layer.append(...shades, spotlight, card);
     document.body.appendChild(layer);
     activeGuidedTour = {
         index: 0,
         steps: guidedTourSteps,
         layer,
         spotlight,
+        shades,
         card,
         part: card.querySelector('.guided-tour-part'),
         count: card.querySelector('.guided-tour-count'),
@@ -8378,6 +8470,7 @@ function startGuidedTour() {
         next: card.querySelector('.guided-tour-next'),
         original: snapshot,
         positionFrame: 0,
+        renderFrame: 0,
         activeScene: null,
         renderGeneration: 0,
         mobileMode: (window.visualViewport?.width || window.innerWidth) <= 768
@@ -8390,7 +8483,7 @@ function startGuidedTour() {
     activeGuidedTour.previous.addEventListener('click', () => {
         if (activeGuidedTour?.index > 0) {
             activeGuidedTour.index--;
-            renderGuidedTourStep();
+            scheduleGuidedTourStepRender();
         }
     });
     activeGuidedTour.next.addEventListener('click', () => {
@@ -8400,7 +8493,7 @@ function startGuidedTour() {
             return;
         }
         activeGuidedTour.index++;
-        renderGuidedTourStep();
+        scheduleGuidedTourStepRender();
     });
     activeGuidedTour.resizeHandler = () => {
         if (!activeGuidedTour) return;
@@ -8425,7 +8518,7 @@ function startGuidedTour() {
         tour.index = matchingStep >= 0
             ? matchingStep
             : Math.min(tour.index, refreshedSteps.length - 1);
-        renderGuidedTourStep();
+        scheduleGuidedTourStepRender();
     };
     window.addEventListener('resize', activeGuidedTour.resizeHandler);
     activeGuidedTour.visualViewportResizeHandler = activeGuidedTour.resizeHandler;
@@ -8440,6 +8533,7 @@ function stopGuidedTour() {
     if (!activeGuidedTour) return;
     const tour = activeGuidedTour;
     window.cancelAnimationFrame(tour.positionFrame);
+    window.cancelAnimationFrame(tour.renderFrame);
     tour.cardResizeObserver?.disconnect();
     tour.positionedTargetNodes?.forEach(node => node.classList.remove('guided-tour-stable-target'));
     window.removeEventListener('resize', tour.resizeHandler);
@@ -8460,6 +8554,7 @@ function stopGuidedTour() {
     document.getElementById('chatSessionsBar').style.display = original.sessions;
     document.getElementById('guidedTourFakeReply')?.remove();
     document.body.className = original.bodyClass;
+    window.dispatchEvent(new Event('factai:guided-tour-end'));
     if (!original.scrollInstant) document.documentElement.classList.remove('guided-tour-scroll-instant');
     const taskbar = document.getElementById('taskbar');
     taskbar.className = original.taskbarClass;
@@ -8472,6 +8567,13 @@ function stopGuidedTour() {
     if (original.settingsTab) {
         switchTab(original.settingsTab, document.getElementById(original.settingsButton));
     }
+    const accountAvatar = document.getElementById('accModalAvatar');
+    if (accountAvatar && original.accountAvatar) {
+        accountAvatar.replaceWith(original.accountAvatar);
+    }
+    original.accountText.forEach(([element, text]) => {
+        if (element?.isConnected) element.textContent = text;
+    });
     original.formValues.forEach(([element, value, checked]) => {
         if (!element.isConnected) return;
         element.value = value;
