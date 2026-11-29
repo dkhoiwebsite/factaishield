@@ -12,6 +12,7 @@ import asyncio
 import zipfile
 import tempfile
 import subprocess
+import uuid
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections import defaultdict
@@ -51,6 +52,9 @@ import audio_transcriber
 
 UPLOAD_DIR = "uploads"
 os.makedirs(UPLOAD_DIR, exist_ok=True)
+AVATAR_DIR = os.path.join(UPLOAD_DIR, "avatars")
+os.makedirs(AVATAR_DIR, exist_ok=True)
+MAX_AVATAR_SIZE_BYTES = 3 * 1024 * 1024
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(APP_DIR, "static")
 BENCHMARK_OUTPUT_DIR = os.path.abspath(os.path.join(APP_DIR, "..", "Benchmark"))
@@ -915,6 +919,113 @@ def api_me(user: Optional[dict] = Depends(get_current_user_dependency)):
     if user:
         return {"authenticated": True, "user": user}
     return {"authenticated": False, "user": None}
+
+
+def _remove_managed_avatar(avatar_url: str) -> None:
+    filename = os.path.basename(str(avatar_url or ""))
+    if not re.fullmatch(r"avatar_[a-f0-9]{32}\.(?:jpg|png|webp|gif|bmp)", filename):
+        return
+    avatar_path = os.path.realpath(os.path.join(AVATAR_DIR, filename))
+    if os.path.dirname(avatar_path) != os.path.realpath(AVATAR_DIR):
+        return
+    try:
+        if os.path.isfile(avatar_path):
+            os.unlink(avatar_path)
+    except OSError as error:
+        logger.warning("Could not remove replaced user avatar %s: %s", filename, error)
+
+
+@app.post("/api/auth/avatar", response_model=schemas.AvatarResponse)
+async def upload_user_avatar(
+    file: UploadFile = File(...),
+    user: Optional[dict] = Depends(get_current_user_dependency),
+    db: Session = Depends(database.get_db),
+):
+    if not user:
+        raise HTTPException(status_code=401, detail="Vui lòng đăng nhập để cập nhật ảnh đại diện.")
+
+    mime = (file.content_type or "").lower().strip()
+    if mime == "image/jpg":
+        mime = "image/jpeg"
+    extensions = {
+        "image/jpeg": ("jpg", "JPEG"),
+        "image/png": ("png", "PNG"),
+        "image/webp": ("webp", "WEBP"),
+        "image/gif": ("gif", "GIF"),
+        "image/bmp": ("bmp", "BMP"),
+    }
+    if mime not in extensions:
+        raise HTTPException(status_code=415, detail="Chỉ chấp nhận ảnh JPEG, PNG, WEBP, GIF hoặc BMP.")
+
+    image_bytes = await file.read(MAX_AVATAR_SIZE_BYTES + 1)
+    if not image_bytes:
+        raise HTTPException(status_code=400, detail="Tệp ảnh tải lên đang trống.")
+    if len(image_bytes) > MAX_AVATAR_SIZE_BYTES:
+        raise HTTPException(status_code=413, detail="Ảnh đại diện không được vượt quá 3 MB.")
+
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(image_bytes)) as image:
+            image_width, image_height = image.size
+            image.verify()
+            detected_format = image.format
+    except Exception as error:
+        raise HTTPException(status_code=400, detail="Tệp tải lên không phải ảnh hợp lệ.") from error
+    if image_width > 4096 or image_height > 4096:
+        raise HTTPException(
+            status_code=413,
+            detail="Kích thước ảnh đại diện không được vượt quá 4096 × 4096 px.",
+        )
+    if detected_format != extensions[mime][1]:
+        raise HTTPException(status_code=415, detail="Định dạng ảnh không khớp với MIME được khai báo.")
+
+    account = auth.get_user_by_id(db, user["id"])
+    if not account:
+        raise HTTPException(status_code=401, detail="Tài khoản không còn tồn tại.")
+
+    extension = extensions[mime][0]
+    filename = f"avatar_{uuid.uuid4().hex}.{extension}"
+    avatar_path = os.path.join(AVATAR_DIR, filename)
+    avatar_url = f"/uploads/avatars/{filename}"
+    previous_avatar_url = account.avatar_url or ""
+    try:
+        with open(avatar_path, "xb") as avatar_file:
+            avatar_file.write(image_bytes)
+        account.avatar_url = avatar_url
+        db.commit()
+    except Exception as error:
+        db.rollback()
+        try:
+            if os.path.isfile(avatar_path):
+                os.unlink(avatar_path)
+        except OSError:
+            logger.exception("Could not remove uncommitted avatar upload %s", filename)
+        raise HTTPException(status_code=500, detail="Không thể lưu ảnh đại diện.") from error
+
+    _remove_managed_avatar(previous_avatar_url)
+    return {"status": "success", "avatar_url": avatar_url}
+
+
+@app.delete("/api/auth/avatar", response_model=schemas.AvatarResponse)
+def delete_user_avatar(
+    user: Optional[dict] = Depends(get_current_user_dependency),
+    db: Session = Depends(database.get_db),
+):
+    if not user:
+        raise HTTPException(status_code=401, detail="Vui lòng đăng nhập để đặt lại ảnh đại diện.")
+    account = auth.get_user_by_id(db, user["id"])
+    if not account:
+        raise HTTPException(status_code=401, detail="Tài khoản không còn tồn tại.")
+    previous_avatar_url = account.avatar_url or ""
+    account.avatar_url = ""
+    try:
+        db.commit()
+    except Exception as error:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Không thể đặt lại ảnh đại diện.") from error
+    _remove_managed_avatar(previous_avatar_url)
+    return {"status": "success", "avatar_url": ""}
 
 
 @app.get("/api/notifications")
@@ -2131,7 +2242,15 @@ def process_uploaded_file(file_name: str, content: bytes, content_type: str) -> 
         if keyframes:
             total_duration_sec = keyframes[-1]["timestamp_sec"]
 
-        video_audio_wav = audio_transcriber.extract_audio_from_video_ffmpeg(content, video_ext=ext)
+        video_audio_error = ""
+        try:
+            video_audio_wav = audio_transcriber.extract_audio_from_video_ffmpeg(
+                content, video_ext=ext
+            )
+        except Exception as ex:
+            video_audio_wav = None
+            video_audio_error = f"Lỗi giải mã audio: {ex}"
+            print(f"[VIDEO AUDIO PROCESS ERROR]: {video_audio_error}")
         transcript_video = ""
         timestamped_segments: List[Dict[str, Any]] = []
         profile_text = ""
@@ -2154,7 +2273,7 @@ def process_uploaded_file(file_name: str, content: bytes, content_type: str) -> 
             f"- Tổng thời lượng ước tính: {total_duration_sec:.1f} giây\n"
             f"- Số keyframe trích xuất: {len(keyframes)}\n"
             f"- Keyframe được lấy mẫu đều từ đầu đến cuối video; đây không phải phân tích mọi frame.\n"
-            f"- Có luồng âm thanh: {'Có' if video_audio_wav else 'Không'}\n"
+            f"- Trạng thái audio: {('Đã tách được track audio' if video_audio_wav else video_audio_error or 'Video không có track audio')}\n"
             f"\n"
             f"⚠️ **HƯỚNG DẪN PHÂN TÍCH ĐỐI SOÁT CHÉO (CROSS-MODAL FORENSICS):**\n"
             f"- Bạn đang XEM các khung hình ảnh (keyframes) bên dưới, mỗi khung có timestamp cụ thể.\n"

@@ -73,6 +73,11 @@ class LoginRequest(BaseModel):
     is_admin_mode: bool = False
 
 
+class AvatarResponse(BaseModel):
+    status: Literal["success"]
+    avatar_url: str
+
+
 class ChangePasswordRequest(BaseModel):
     old_password: str
     new_password: str

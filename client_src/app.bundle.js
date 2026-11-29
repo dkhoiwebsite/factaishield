@@ -25,6 +25,7 @@ let historySearchQuery = "";
 let forumFetchSequence = 0;
 let adminReportsFetchSequence = 0;
 let pendingDedupMatch = null;
+let pendingForceSendPayload = null;
 const urlPreviewCache = new Map();
 const urlPreviewRequests = new Map();
 
@@ -45,6 +46,8 @@ let historyRefreshTimer = null;
 
 // Xác thực & Phân quyền
 let currentUser = null;
+let cachedInstructionMarkdown = null;
+let instructionMarkdownRequest = null;
 let pendingAuthAction = null;
 let isAdminMode = false;
 let authStatusCheckInFlight = false;
@@ -113,7 +116,10 @@ const nativeFetch = window.fetch.bind(window);
 window.fetch = (input, init) => {
     const requestUrl = input instanceof Request ? input.url : String(input);
     const targetUrl = new URL(requestUrl, window.location.href);
-    const button = targetUrl.origin === window.location.origin ? pendingActionButton : null;
+    const button = targetUrl.origin === window.location.origin &&
+        targetUrl.pathname.startsWith('/api/')
+        ? pendingActionButton
+        : null;
     if (!button) return nativeFetch(input, init);
 
     let state = pendingRequestButtons.get(button);
@@ -153,7 +159,7 @@ window.fetch = (input, init) => {
                 pendingActionButton = null;
                 pendingActionButtonStates.delete(button);
             }
-        }, 450);
+        }, 0);
     });
 };
 
@@ -1368,7 +1374,7 @@ function renderSidebarUserProfile() {
 
         container.innerHTML = `
             <div class="user-profile-card" id="userProfileTrigger" onclick="toggleUserMenuPopover(event)">
-                <div class="${avatarClass}">${escapeHtml(initial)}</div>
+                <div class="${avatarClass}" id="sidebarUserAvatar">${escapeHtml(initial)}</div>
                 <div class="user-profile-meta">
                     <span class="user-profile-name" title="${escapeHtml(displayName)}">${escapeHtml(displayName)}</span>
                     <span class="user-profile-status ${adminPill}">
@@ -1388,6 +1394,7 @@ function renderSidebarUserProfile() {
                 </button>
             </div>
         `;
+        renderAvatarElement(document.getElementById('sidebarUserAvatar'), currentUser);
     } else {
         container.innerHTML = `
             <button type="button" class="guest-login-btn" onclick="openAuthModal()">
@@ -1769,8 +1776,7 @@ function openAccountModal() {
     const pop = document.getElementById('userMenuPopover');
     if (pop) pop.classList.remove('open');
 
-    const initial = (currentUser.username || "U").substring(0, 1).toUpperCase();
-    document.getElementById('accModalAvatar').textContent = initial;
+    renderAvatarElement(document.getElementById('accModalAvatar'), currentUser);
     document.getElementById('accModalUsername').textContent = currentUser.fullname ? `${currentUser.fullname} (@${currentUser.username})` : `@${currentUser.username}`;
     document.getElementById('accModalEmail').textContent = currentUser.email;
     document.getElementById('accModalCreated').textContent = `Ngày tạo: ${currentUser.created_at || 'Mới khởi tạo'}`;
@@ -1780,6 +1786,66 @@ function openAccountModal() {
     document.getElementById('confirmNewPassword').value = '';
 
     document.getElementById('accountModal').style.display = 'flex';
+}
+
+function renderAvatarElement(element, user) {
+    if (!element) return;
+    const initial = (user?.username || "U").substring(0, 1).toUpperCase();
+    element.classList.toggle(
+        'admin-avatar',
+        Boolean(isAdminMode && user?.is_admin)
+    );
+    element.replaceChildren();
+    element.style.backgroundImage = 'none';
+    const avatarUrl = String(user?.avatar_url || '');
+    if (/^\/uploads\/avatars\/avatar_[a-f0-9]{32}\.(?:jpg|png|webp|gif|bmp)$/i.test(avatarUrl)) {
+        const image = document.createElement('img');
+        image.className = 'user-avatar-image';
+        image.src = avatarUrl;
+        image.alt = '';
+        element.appendChild(image);
+    } else {
+        element.textContent = initial;
+    }
+}
+
+function syncCurrentAvatar(avatarUrl) {
+    currentUser = { ...currentUser, avatar_url: avatarUrl || '' };
+    renderSidebarUserProfile();
+    renderAvatarElement(document.getElementById('accModalAvatar'), currentUser);
+}
+
+async function uploadUserAvatar(event) {
+    const input = event?.currentTarget;
+    const file = input?.files?.[0];
+    if (!file) return;
+    const formData = new FormData();
+    formData.append('file', file);
+    try {
+        const response = await fetch('/api/auth/avatar', { method: 'POST', body: formData });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || 'Không thể cập nhật ảnh đại diện.');
+        syncCurrentAvatar(data.avatar_url);
+        showToast('Đã cập nhật ảnh đại diện.', 'fa-solid fa-circle-check');
+    } catch (error) {
+        showToast(error.message || 'Không thể cập nhật ảnh đại diện.', 'fa-solid fa-triangle-exclamation');
+    } finally {
+        if (input) input.value = '';
+    }
+}
+
+async function resetUserAvatar() {
+    const button = document.getElementById('btnResetAvatar');
+    if (button?.disabled) return;
+    try {
+        const response = await fetch('/api/auth/avatar', { method: 'DELETE' });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || 'Không thể đặt lại ảnh đại diện.');
+        syncCurrentAvatar('');
+        showToast('Đã khôi phục avatar mặc định.', 'fa-solid fa-circle-check');
+    } catch (error) {
+        showToast(error.message || 'Không thể đặt lại ảnh đại diện.', 'fa-solid fa-triangle-exclamation');
+    }
 }
 
 function closeAccountModal() {
@@ -2280,6 +2346,34 @@ async function refreshSessionReportFromHistory(sessionId, reportId, expectedGene
         const fullContent = item.full_report || item.ai_analysis || item.report_summary || "";
         const userText = document.getElementById(`user-text-${reportId}`);
         const payload = activeTaskPayloads[reportId];
+        const serverMediaHtml = renderServerUserMediaHTML(item.media);
+        let mediaSynchronized = false;
+        if (serverMediaHtml) {
+            const liveUserMedia = activeSessionId === session.id
+                ? document.getElementById(`user-media-${reportId}`)
+                : null;
+            if (liveUserMedia) {
+                liveUserMedia.innerHTML = serverMediaHtml;
+                mediaSynchronized = true;
+            } else {
+                const storedMessages = document.createElement('div');
+                storedMessages.innerHTML = session.messagesHtml || "";
+                const storedMedia = storedMessages.querySelector(`#user-media-${reportId}`);
+                if (storedMedia) {
+                    storedMedia.innerHTML = serverMediaHtml;
+                    session.messagesHtml = storedMessages.innerHTML;
+                    mediaSynchronized = true;
+                }
+            }
+            if (mediaSynchronized) {
+                if (payload) {
+                    payload.files = [];
+                    payload.pasted_images = [];
+                    payload.reused_media = Array.isArray(item.media) ? item.media : [item.media];
+                }
+                releaseSessionPreviewObjectUrls(session);
+            }
+        }
         if (userText && userText.dataset.editing !== "true") {
             userText.innerHTML = renderUserPromptWithPills(
                 item.raw_prompt || item.query || item.query_input || "",
@@ -2338,6 +2432,26 @@ async function refreshSessionReportFromHistory(sessionId, reportId, expectedGene
         console.warn("[SESSION HISTORY SYNC] Could not refresh report from history:", error);
         return false;
     }
+}
+
+function renderServerUserMediaHTML(mediaItems) {
+    const items = Array.isArray(mediaItems) ? mediaItems : (mediaItems ? [mediaItems] : []);
+    return items.map(media => {
+        const fileUrl = String(media?.file_url || '');
+        if (!fileUrl.startsWith('/uploads/')) return '';
+        const source = escapeHtml(fileUrl);
+        const filename = escapeHtml(media.filename || 'Tệp đính kèm');
+        if (media.type === 'image') {
+            return `<div class="user-media-item-wrapper"><img src="${source}" class="user-media-item" onclick="openMediaLightbox('${source}', 'image')" alt="${filename}"></div>`;
+        }
+        if (media.type === 'video') {
+            return `<video src="${source}" controls playsinline class="user-video-item"></video>`;
+        }
+        if (media.type === 'audio') {
+            return `<div class="user-audio-card"><div class="user-audio-label"><i class="fa-solid fa-microphone-lines"></i> ${filename}</div><audio controls src="${source}" style="height:32px;"></audio></div>`;
+        }
+        return `<a class="user-file-card" href="${source}" download><i class="fa-solid fa-file"></i> ${filename}</a>`;
+    }).join('');
 }
 
 function closeChatSession(sessionId, event) {
@@ -3339,7 +3453,7 @@ function createChatUserMessage(reportId, prompt, urls, urlTitles, files, pastedI
 /* ==============================================================================
    20. [VẤN ĐỀ 2 & 4] SEND() - STREAMING ENGINE VỚI ERROR BANNER + LIFECYCLE SYNC
    ============================================================================== */
-async function send(forceSend = false) {
+async function send(forceSend = false, payloadOverride = null) {
     if (!currentUser) {
         openAuthModal(() => { send(forceSend); });
         return;
@@ -3351,11 +3465,15 @@ async function send(forceSend = false) {
     }
 
     const input = document.getElementById('userInput');
-    let prompt = deduplicateUrlsInText(input.value.trim());
-    const requestFiles = [...attachedFiles];
-    const requestPastedImages = getPastedImagesForState('chat').map(image => ({ ...image }));
-    const requestUrls = [...attachedUrls];
-    const requestUrlTitles = getUrlTitlesForUrls(requestUrls);
+    let prompt = deduplicateUrlsInText(
+        payloadOverride?.prompt ?? input.value.trim()
+    );
+    const requestFiles = [...(payloadOverride?.files ?? attachedFiles)];
+    const requestPastedImages = payloadOverride?.pastedImages
+        ? payloadOverride.pastedImages.map(image => ({ ...image }))
+        : getPastedImagesForState('chat').map(image => ({ ...image }));
+    const requestUrls = [...(payloadOverride?.urls ?? attachedUrls)];
+    const requestUrlTitles = payloadOverride?.urlTitles || getUrlTitlesForUrls(requestUrls);
 
     const wordCount = prompt.split(/\s+/).filter(Boolean).length;
     if (wordCount > currentLimits.max_prompt_words) {
@@ -3374,6 +3492,19 @@ async function send(forceSend = false) {
         showToast("Hệ thống đang xử lý một yêu cầu kiểm duyệt. Vui lòng chờ hoàn tất.", "fa-solid fa-hourglass-half");
         return;
     }
+
+    for (const file of requestFiles) {
+        if (!String(file.previewUrl || '').startsWith('blob:')) {
+            file.previewUrl = URL.createObjectURL(file);
+        }
+    }
+    const fileInput = document.getElementById('fileInput');
+    if (fileInput) fileInput.value = '';
+    if (input) input.value = '';
+    attachedFiles = [];
+    attachedUrls = [];
+    window.__pastedImages = window.__pastedImages.filter(image => image.stateKey !== 'chat');
+    renderPreviews();
 
     const previousActiveSessionId = activeSessionId;
     let createdSession = false;
@@ -3397,13 +3528,15 @@ async function send(forceSend = false) {
         currentSession.id
     );
     currentSession.title = sessionTitle;
+    currentSession.previewObjectUrls = [
+        ...new Set([
+            ...(currentSession.previewObjectUrls || []),
+            ...requestFiles
+                .map(file => file.previewUrl)
+                .filter(url => String(url || '').startsWith('blob:'))
+        ])
+    ];
     showDemo();
-
-    for (const file of requestFiles) {
-        if (!String(file.previewUrl || '').startsWith('blob:')) {
-            file.previewUrl = URL.createObjectURL(file);
-        }
-    }
     const requestReusedMedia = [];
     const clientRequestId = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
         ? crypto.randomUUID()
@@ -3560,6 +3693,13 @@ async function send(forceSend = false) {
             if (dedupRes.ok) {
                 const dedupData = await dedupRes.json();
                 if (dedupData.duplicate_found) {
+                    pendingForceSendPayload = {
+                        prompt,
+                        files: [...requestFiles],
+                        pastedImages: requestPastedImages.map(image => ({ ...image })),
+                        urls: [...requestUrls],
+                        urlTitles: [...requestUrlTitles],
+                    };
                     cleanupPendingRequest();
                     releaseGlobalAIRequestReservation();
                     showDeduplicationModal(dedupData);
@@ -3601,19 +3741,6 @@ async function send(forceSend = false) {
     releaseGlobalAIRequestReservation();
     renderChatSessionsTabs();
 
-    currentSession.previewObjectUrls = [
-        ...new Set([
-            ...(currentSession.previewObjectUrls || []),
-            ...requestFiles
-                .map(file => file.previewUrl)
-                .filter(url => String(url || '').startsWith('blob:'))
-        ])
-    ];
-    input.value = '';
-    attachedFiles = [];
-    attachedUrls = [];
-    window.__pastedImages = window.__pastedImages.filter(image => image.stateKey !== 'chat');
-    renderPreviews();
     const chatScrollContainer = document.getElementById('chatBox');
     if (chatScrollContainer) chatScrollContainer.scrollTop = chatScrollContainer.scrollHeight;
 
@@ -3934,6 +4061,7 @@ function showDeduplicationModal(dedupData) {
 
 function closeDedupModal() {
     document.getElementById('dedupModal').style.display = 'none';
+    pendingForceSendPayload = null;
     syncActiveSessionGeneratingUI();
 }
 
@@ -3946,9 +4074,11 @@ function proceedViewOldResult() {
 }
 
 function proceedForceSend() {
+    const snapshot = pendingForceSendPayload;
+    pendingForceSendPayload = null;
     closeDedupModal();
     pendingDedupMatch = null;
-    send(true);
+    if (snapshot) send(true, snapshot);
 }
 
 async function openReportById(reportId) {
@@ -8422,16 +8552,29 @@ function closeMobileSidebar() {
 }
 
 async function loadInstructionMarkdown() {
-    try {
-        const res = await fetch(`${window.location.origin}/instruction.md`, {
-            headers: { 'ngrok-skip-browser-warning': 'true', 'Cache-Control': 'no-cache' }
-        });
-        if (res.ok) {
-            const text = await res.text();
-            const container = document.getElementById('instructionMdContent');
-            if (container && window.marked) container.innerHTML = marked.parse(text);
+    const container = document.getElementById('instructionMdContent');
+    if (!container) return;
+    if (cachedInstructionMarkdown !== null) {
+        container.innerHTML = marked.parse(cachedInstructionMarkdown);
+        return;
+    }
+    if (instructionMarkdownRequest) return instructionMarkdownRequest;
+    instructionMarkdownRequest = (async () => {
+        try {
+            const res = await fetch(`${window.location.origin}/instruction.md`, {
+                headers: { 'ngrok-skip-browser-warning': 'true' }
+            });
+            if (!res.ok) throw new Error(`Tải hướng dẫn thất bại (HTTP ${res.status}).`);
+            cachedInstructionMarkdown = await res.text();
+            if (window.marked) container.innerHTML = marked.parse(cachedInstructionMarkdown);
+        } catch (error) {
+            console.error('[INSTRUCTION] Không thể tải instruction.md:', error);
+            container.textContent = 'Không thể tải hướng dẫn. Vui lòng thử mở lại sau.';
+        } finally {
+            instructionMarkdownRequest = null;
         }
-    } catch(e) {}
+    })();
+    return instructionMarkdownRequest;
 }
 
 /* ==============================================================================

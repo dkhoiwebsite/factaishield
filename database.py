@@ -123,6 +123,11 @@ def init_db() -> None:
                 if "ban_reason" not in user_columns:
                     conn.exec_driver_sql("ALTER TABLE users ADD COLUMN ban_reason TEXT DEFAULT '' NOT NULL;")
                     print("[MIGRATION] Đã tự động thêm cột 'ban_reason' vào bảng users.")
+                if "avatar_url" not in user_columns:
+                    conn.exec_driver_sql(
+                        "ALTER TABLE users ADD COLUMN avatar_url TEXT DEFAULT '' NOT NULL;"
+                    )
+                    print("[MIGRATION] Đã tự động thêm cột 'avatar_url' vào bảng users.")
                 conn.commit()
 
         if "user_sessions" in existing_tables:

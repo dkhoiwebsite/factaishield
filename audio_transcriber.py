@@ -257,7 +257,7 @@ def convert_to_wav_16khz_mono(input_bytes: bytes, input_ext: str = "mp3") -> byt
 
 def extract_audio_from_video_ffmpeg(video_bytes: bytes, video_ext: str = "mp4") -> Optional[bytes]:
     if not video_bytes or len(video_bytes) < 128:
-        return None
+        raise ValueError("Dữ liệu video rỗng hoặc quá ngắn để giải mã.")
 
     clean_ext = (video_ext or "mp4").lower().lstrip(".").strip()
     if clean_ext not in ("mp4", "mov", "avi", "webm", "mkv", "flv", "wmv"):
@@ -265,7 +265,7 @@ def extract_audio_from_video_ffmpeg(video_bytes: bytes, video_ext: str = "mp4") 
 
     tmp_in_path = None
     tmp_out_path = None
-
+    ffmpeg_error = "ffmpeg không khả dụng."
     try:
         with tempfile.NamedTemporaryFile(suffix=f".{clean_ext}", delete=False) as tmp_in:
             tmp_in.write(video_bytes)
@@ -286,29 +286,25 @@ def extract_audio_from_video_ffmpeg(video_bytes: bytes, video_ext: str = "mp4") 
         result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
 
         if result.returncode != 0:
-            err_txt = result.stderr.decode("utf-8", errors="ignore")[:300]
-            print(f"[FFMPEG DEMUX WARN]: Không bóc được audio ({err_txt}).")
-            return None
-
-        if not os.path.exists(tmp_out_path) or os.path.getsize(tmp_out_path) < 44:
-            print(f"[FFMPEG DEMUX WARN]: File WAV đầu ra không hợp lệ.")
-            return None
-
-        with open(tmp_out_path, "rb") as f_in:
-            wav_bytes = f_in.read()
-
-        print(f"[FFMPEG DEMUX] Đã bóc tách audio từ video ({len(wav_bytes)} bytes WAV).")
-        return wav_bytes
-
+            ffmpeg_error = result.stderr.decode("utf-8", errors="ignore")[:300]
+            print(f"[FFMPEG DEMUX WARN]: {ffmpeg_error or 'Không bóc được audio.'}")
+        elif os.path.exists(tmp_out_path) and os.path.getsize(tmp_out_path) >= 44:
+            with open(tmp_out_path, "rb") as f_in:
+                wav_bytes = f_in.read()
+            print(f"[FFMPEG DEMUX] Đã bóc tách audio từ video ({len(wav_bytes)} bytes WAV).")
+            return wav_bytes
+        else:
+            ffmpeg_error = "ffmpeg không tạo được WAV hợp lệ."
+            print(f"[FFMPEG DEMUX WARN]: {ffmpeg_error}")
     except FileNotFoundError:
-        print("[FFMPEG DEMUX WARN]: Không tìm thấy ffmpeg trên hệ thống. Fallback sang pydub.")
-        return None
+        ffmpeg_error = "Không tìm thấy ffmpeg trên hệ thống."
+        print(f"[FFMPEG DEMUX WARN]: {ffmpeg_error}")
     except subprocess.TimeoutExpired:
-        print("[FFMPEG DEMUX WARN]: ffmpeg xử lý quá 180s, đã hủy.")
-        return None
+        ffmpeg_error = "ffmpeg xử lý quá 180 giây."
+        print(f"[FFMPEG DEMUX WARN]: {ffmpeg_error}")
     except Exception as e:
-        print(f"[FFMPEG DEMUX ERROR]: {e}")
-        return None
+        ffmpeg_error = str(e)
+        print(f"[FFMPEG DEMUX WARN]: {e}")
     finally:
         for p in (tmp_in_path, tmp_out_path):
             if p and os.path.exists(p):
@@ -317,6 +313,94 @@ def extract_audio_from_video_ffmpeg(video_bytes: bytes, video_ext: str = "mp4") 
                 except Exception:
                     pass
 
+    try:
+        import av
+
+        with av.open(io.BytesIO(video_bytes), mode="r") as container:
+            audio_stream = next(
+                (stream for stream in container.streams if stream.type == "audio"),
+                None,
+            )
+            if audio_stream is None:
+                print("[VIDEO AUDIO] Video không có track audio.")
+                return None
+
+            sample_width = STANDARD_SAMPLE_WIDTH
+            channels = STANDARD_CHANNELS
+            sample_format = {1: "u8", 2: "s16", 4: "s32"}.get(sample_width)
+            channel_layout = {1: "mono", 2: "stereo"}.get(channels)
+            if not sample_format or not channel_layout:
+                raise ValueError("Cấu hình sample width hoặc số kênh không được hỗ trợ.")
+
+            resampler = av.AudioResampler(
+                format=sample_format,
+                layout=channel_layout,
+                rate=STANDARD_SAMPLE_RATE,
+            )
+            output = io.BytesIO()
+            max_frames = int(STANDARD_SAMPLE_RATE * MAX_DURATION_SECONDS)
+            frames_written = 0
+            bytes_per_frame = channels * sample_width
+
+            with wave.open(output, "wb") as wav_file:
+                wav_file.setnchannels(channels)
+                wav_file.setsampwidth(sample_width)
+                wav_file.setframerate(STANDARD_SAMPLE_RATE)
+
+                def write_frames(frames):
+                    nonlocal frames_written
+                    for frame in frames:
+                        remaining = max_frames - frames_written
+                        if remaining <= 0:
+                            return
+                        frame_bytes = frame.to_ndarray().tobytes()
+                        frame_count = len(frame_bytes) // bytes_per_frame
+                        frame_bytes = frame_bytes[:remaining * bytes_per_frame]
+                        wav_file.writeframes(frame_bytes)
+                        frames_written += min(frame_count, remaining)
+
+                for decoded_frame in container.decode(audio=audio_stream.index):
+                    write_frames(resampler.resample(decoded_frame))
+                    if frames_written >= max_frames:
+                        break
+                if frames_written < max_frames:
+                    write_frames(resampler.resample(None))
+
+            wav_bytes = output.getvalue()
+            if len(wav_bytes) >= 44:
+                print(f"[PYAV DEMUX] Đã bóc tách audio từ video ({len(wav_bytes)} bytes WAV).")
+                return wav_bytes
+            raise ValueError("PyAV không tạo được dữ liệu âm thanh.")
+    except ImportError:
+        print("[PYAV DEMUX WARN]: PyAV chưa được cài đặt.")
+    except Exception as e:
+        print(f"[PYAV DEMUX WARN]: Lỗi giải mã video/audio: {e}")
+
+    if PYDUB_AVAILABLE:
+        try:
+            segment = AudioSegment.from_file(io.BytesIO(video_bytes), format=clean_ext)
+            segment = (
+                segment.set_frame_rate(STANDARD_SAMPLE_RATE)
+                .set_channels(STANDARD_CHANNELS)
+                .set_sample_width(STANDARD_SAMPLE_WIDTH)
+            )
+            if len(segment) > MAX_DURATION_SECONDS * 1000:
+                segment = segment[:MAX_DURATION_SECONDS * 1000]
+            output = io.BytesIO()
+            segment.export(output, format="wav")
+            wav_bytes = output.getvalue()
+            if len(wav_bytes) >= 44:
+                print(f"[PYDUB DEMUX] Đã bóc tách audio từ video ({len(wav_bytes)} bytes WAV).")
+                return wav_bytes
+            raise ValueError("pydub không tạo được dữ liệu âm thanh.")
+        except Exception as e:
+            print(f"[PYDUB DEMUX WARN]: Lỗi giải mã video/audio: {e}")
+    else:
+        print("[PYDUB DEMUX WARN]: pydub chưa được cài đặt.")
+
+    error_message = f"Không thể giải mã track audio ({ffmpeg_error})."
+    print(f"[VIDEO AUDIO ERROR]: {error_message}")
+    raise RuntimeError(error_message)
 
 # ==============================================================================
 # 3. GIẢI MÃ WAV SANG NUMPY
@@ -402,37 +486,48 @@ def transcribe_audio_with_whisper(
         if lang_code not in ("vi", "en"):
             lang_code = "vi"
 
-        print(f"[WHISPER] Bắt đầu transcribe (lang={lang_code})...")
+        attempts = [(lang_code, True)]
+        if _audio_has_voice_signal(wav_bytes):
+            attempts.extend([(None, True), (None, False)])
+
         start_t = time.time()
-
-        segments, info = model.transcribe(
-            tmp_path,
-            language=lang_code,
-            beam_size=WHISPER_BEAM_SIZE,
-            vad_filter=True,
-            vad_parameters=dict(min_silence_duration_ms=500)
-        )
-
-        full_text_parts: List[str] = []
-        timestamped: List[Dict[str, Any]] = []
-
-        for seg in segments:
-            text = (seg.text or "").strip()
-            if not text:
+        for attempt_language, vad_filter in attempts:
+            print(
+                f"[WHISPER] Bắt đầu transcribe (lang={attempt_language or 'auto'}, "
+                f"vad={vad_filter})..."
+            )
+            try:
+                segments, _info = model.transcribe(
+                    tmp_path,
+                    language=attempt_language,
+                    beam_size=WHISPER_BEAM_SIZE,
+                    vad_filter=vad_filter,
+                    vad_parameters=dict(min_silence_duration_ms=500) if vad_filter else None,
+                )
+                full_text_parts: List[str] = []
+                timestamped: List[Dict[str, Any]] = []
+                for seg in segments:
+                    text = (seg.text or "").strip()
+                    if not text:
+                        continue
+                    full_text_parts.append(text)
+                    timestamped.append({
+                        "start": round(float(seg.start), 2),
+                        "end": round(float(seg.end), 2),
+                        "start_str": _format_timestamp(float(seg.start)),
+                        "end_str": _format_timestamp(float(seg.end)),
+                        "text": text
+                    })
+            except Exception as e:
+                print(f"[WHISPER TRANSCRIBE WARN]: {e}")
                 continue
-            full_text_parts.append(text)
-            timestamped.append({
-                "start": round(float(seg.start), 2),
-                "end": round(float(seg.end), 2),
-                "start_str": _format_timestamp(float(seg.start)),
-                "end_str": _format_timestamp(float(seg.end)),
-                "text": text
-            })
 
-        full_text = " ".join(full_text_parts).strip()
-        print(f"[WHISPER] Hoàn tất trong {time.time() - start_t:.1f}s. "
-              f"Độ dài: {len(full_text)} ký tự, {len(timestamped)} segments.")
-        return full_text, timestamped
+            full_text = " ".join(full_text_parts).strip()
+            if full_text:
+                print(f"[WHISPER] Hoàn tất trong {time.time() - start_t:.1f}s. "
+                      f"Độ dài: {len(full_text)} ký tự, {len(timestamped)} segments.")
+                return full_text, timestamped
+        return "", []
 
     except Exception as e:
         print(f"[WHISPER TRANSCRIBE ERROR]: {e}")
@@ -443,6 +538,23 @@ def transcribe_audio_with_whisper(
                 os.unlink(tmp_path)
             except Exception:
                 pass
+
+
+def _audio_has_voice_signal(wav_bytes: bytes) -> bool:
+    samples, sample_rate, _channels, _sample_width = _decode_wav_to_numpy(wav_bytes)
+    if samples is None or not len(samples) or sample_rate <= 0:
+        return False
+    rms = float(np.sqrt(np.mean(np.square(samples))))
+    frame_size = max(1, int(sample_rate * 0.02))
+    frames = [
+        samples[index:index + frame_size]
+        for index in range(0, len(samples), frame_size)
+    ]
+    voiced_ratio = sum(
+        float(np.sqrt(np.mean(np.square(frame)))) >= 0.008
+        for frame in frames if len(frame)
+    ) / max(1, len(frames))
+    return rms >= 0.003 and (voiced_ratio >= 0.02 or rms >= 0.01)
 
 
 def _format_timestamp(sec: float) -> str:

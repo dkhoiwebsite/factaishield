@@ -10,7 +10,7 @@ FactAI Shield là ứng dụng hỗ trợ thẩm định tuyên bố, đối chi
 
 ### BENTO_FEATURE_2_TITLE: Phân tích dữ liệu đa phương thức
 ### BENTO_FEATURE_2_SUMMARY: Tiếp nhận văn bản, ảnh, video, âm thanh và một số tài liệu để hỗ trợ đối chiếu.
-### BENTO_FEATURE_2_DETAILS: Ảnh được chuẩn hóa hướng EXIF, thu nhỏ trước khi gửi mô hình thị giác; video được biểu diễn bằng 16–32 keyframe có timestamp lấy mẫu đều, còn audio được xử lý thành transcript và acoustic profile cục bộ. Gemma phân tích dữ liệu đã trích xuất, không nghe trực tiếp audio. Keyframe không bao phủ từng frame và phân tích AI không thay thế giám định chuyên môn.
+### BENTO_FEATURE_2_DETAILS: Ảnh được chuẩn hóa hướng EXIF, thu nhỏ trước khi gửi mô hình thị giác; video được biểu diễn bằng 16–32 keyframe có timestamp lấy mẫu đều, đồng thời tách track audio thành WAV 16 kHz mono theo thứ tự FFmpeg CLI, PyAV rồi pydub. Transcript và acoustic profile được tạo cục bộ, ưu tiên giữ trong ngân sách context dành cho media. Whisper tự nhận diện ngôn ngữ và nới VAD khi cấu hình ban đầu không nhận ra lời nói dù tín hiệu có giọng. Gemma phân tích dữ liệu đã trích xuất, không nghe trực tiếp audio. Keyframe không bao phủ từng frame và phân tích AI không thay thế giám định chuyên môn.
 
 ### BENTO_FEATURE_3_TITLE: Dấu vết toàn vẹn báo cáo
 ### BENTO_FEATURE_3_SUMMARY: Tạo mã SHA-256 cho báo cáo và cung cấp API kiểm tra lại mã băm.
@@ -24,7 +24,7 @@ Kết quả Agent và grounding phụ thuộc nguồn Exa tìm được; nội d
 
 ### Bước 1: Tiếp nhận dữ liệu
 
-Nhận câu hỏi, URL và tệp do người dùng cung cấp; tiền xử lý văn bản, ảnh và tài liệu, đồng thời đóng gói audio/video nguyên bản theo định dạng đa phương thức được hỗ trợ.
+Nhận câu hỏi, URL và tệp do người dùng cung cấp; tiền xử lý văn bản, ảnh và tài liệu. Video được tách thành keyframe cùng transcript/profil âm học nếu có track audio; nếu video không có audio, trạng thái đó được phân biệt với lỗi giải mã.
 
 ### Bước 2: Lập kế hoạch kiểm chứng
 
@@ -37,6 +37,12 @@ Backend gửi truy vấn trung lập, các luận điểm cần kiểm tra, URL 
 ### Bước 4: Tổng hợp và truy xuất nguồn
 
 Model mặc định `google/gemma-4-26b-a4b-it` nhận bằng chứng Exa (nếu có), ảnh keyframe video được lấy mẫu đều từ đầu đến cuối, transcript audio có timestamp và acoustic profile. Gemma tổng hợp nội dung, phân biệt điều đã xác minh với giới hạn bằng chứng, gắn nhãn kết luận và trả nguồn để người dùng kiểm tra. Audio không được gửi để model nghe trực tiếp; keyframe là mẫu thời điểm, không đại diện cho mọi frame của video.
+
+## 4. Tài khoản và cấu hình
+
+Người dùng có thể thay avatar bằng ảnh JPEG, PNG, WEBP, GIF hoặc BMP tối đa 3 MB; API kiểm tra định dạng ảnh thực tế trước khi lưu. Có thể đặt lại về chữ cái đầu tên tài khoản. Trong Settings, quy tắc lõi được render Markdown chỉ đọc, còn định dạng đầu ra có chế độ xem trước và chỉnh sửa Markdown đồng bộ với `/api/config`. Guided Tour và các thao tác giao diện cục bộ phản hồi trực tiếp; chỉ request API mới hiển thị trạng thái chờ.
+
+Tác vụ AI được giới hạn đồng thời ở một request bằng `asyncio.BoundedSemaphore(1)` để phù hợp trạng thái điều phối và quota của dịch vụ.
 
 ## 3. Lĩnh vực ứng dụng
 

@@ -6,12 +6,14 @@ FactAI Shield hỗ trợ thẩm định tuyên bố và đối chiếu dữ li�
 
 - **Văn bản và URL:** Nhập mệnh đề cần kiểm chứng hoặc dán đường dẫn bài viết.
 - **Hình ảnh:** Tải tệp, chụp bằng camera hoặc dán ảnh từ clipboard khi giao diện hỗ trợ.
-- **Video và âm thanh:** Đính kèm video hoặc âm thanh WAV/MP3 (giới hạn media 25 MB). Ứng dụng trích 16–32 keyframe có timestamp trải đều toàn video, đồng thời xử lý audio thành transcript và acoustic profile; model Gemma phân tích các dữ liệu đã trích xuất chứ không nghe trực tiếp audio. Lấy mẫu có thể bỏ lỡ sự kiện rất ngắn giữa các frame. Cân nhắc quyền riêng tư trước khi tải dữ liệu lên dịch vụ AI.
+- **Video và âm thanh:** Đính kèm video hoặc âm thanh WAV/MP3 (giới hạn media 25 MB). Ứng dụng trích 16–32 keyframe có timestamp trải đều toàn video; nếu có track audio, backend lần lượt thử FFmpeg CLI, PyAV rồi pydub để tạo WAV 16 kHz mono, sau đó tạo transcript có timestamp và acoustic profile. Whisper thử ngôn ngữ cấu hình trước rồi tự nhận diện/nới VAD nếu có tín hiệu giọng nói nhưng transcript rỗng. Model Gemma phân tích dữ liệu đã trích xuất chứ không nghe trực tiếp audio. Video không có track audio được phân biệt với lỗi giải mã. Lấy mẫu có thể bỏ lỡ sự kiện rất ngắn giữa các frame. Cân nhắc quyền riêng tư trước khi tải dữ liệu lên dịch vụ AI.
 - **Tài liệu:** Có thể gửi một số định dạng tài liệu văn phòng/PDF được backend hỗ trợ; tệp scan không có lớp văn bản có thể không trích xuất được đầy đủ.
 
 ## 2. Cấu hình OpenRouter và Exa
 
 Đăng nhập rồi mở **Cấu hình hệ thống**. Khóa được mã hóa trước khi lưu vào tài khoản. Không gửi khóa API qua bài đăng, bình luận, ảnh chụp màn hình hoặc mã nguồn.
+
+Trong Settings, **Quy tắc lõi & chính sách xác minh** được hiển thị bằng Markdown ở chế độ chỉ đọc. **Định dạng đầu ra** mặc định là Xem trước; chọn **Chỉnh sửa Markdown** để sửa nội dung, rồi lưu cấu hình. Khôi phục mặc định sẽ tải lại cả nội dung và bản xem trước từ server.
 
 ### OpenRouter — mô hình ngôn ngữ
 
@@ -70,12 +72,14 @@ Nếu gửi URL, hệ thống yêu cầu Exa Agent đọc và thẩm định URL
 ## 5. Tài khoản và các khu vực khác
 
 - **Đăng nhập / Đăng ký:** Tạo tài khoản để lưu khóa cấu hình, lịch sử và các chức năng cá nhân.
+- **Quản lý tài khoản:** Mở thẻ hồ sơ ở cuối Sidebar, chọn ảnh đại diện (JPEG/PNG/WEBP/GIF/BMP, tối đa 3 MB) hoặc đặt lại về chữ cái đầu. Ảnh được xác thực và đồng bộ ngay trên hồ sơ cùng modal tài khoản.
 - **Lịch sử kiểm duyệt:** Tìm kiếm, lọc theo nhãn, mở chi tiết, xóa từng báo cáo hoặc chia sẻ báo cáo lên Diễn đàn.
 - **Diễn đàn cộng đồng:** Tìm bài đăng, lọc theo bốn nhãn, xem báo cáo, biểu quyết Đồng ý/Không đồng ý, bình luận hoặc tạo bài mới. Chỉ đăng nội dung bạn có quyền chia sẻ.
 - **Hộp thư:** Tìm thông báo theo từ khóa, lọc theo khoảng ngày và mở nội dung liên quan.
 - **Admin Dashboard:** Chỉ hiển thị với tài khoản có quyền phù hợp; thao tác quản trị có thể ảnh hưởng người dùng hoặc nội dung.
 - **Trang chủ:** Có thể nhập prompt kiểm duyệt nhanh, chọn prompt mẫu, xem năng lực và sơ đồ kiến trúc.
 - **Sáng/Tối:** Nút giao diện trên Header đổi chủ đề màu.
+- Các nút mở modal, chuyển tab, lọc và Guided Tour chạy cục bộ ngay lập tức; chỉ thao tác gọi API mới hiển thị trạng thái đang xử lý.
 
 ## 6. Guided Tour
 

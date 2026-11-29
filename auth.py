@@ -167,6 +167,7 @@ def clean_user_data(user: User, is_admin_session: bool = False) -> dict:
         "username": user.username,
         "email": user.email,
         "fullname": user.fullname or "",
+        "avatar_url": user.avatar_url or "",
         "is_admin": bool(is_admin_session),
         "is_banned": bool(user.is_banned),
         "ban_reason": user.ban_reason or "",

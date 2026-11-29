@@ -16,6 +16,66 @@
         max_files: "cfgMaxFiles",
         max_url_words: "cfgMaxUrlWords"
     };
+    const markdownTags = new Set([
+        "A", "BLOCKQUOTE", "BR", "CODE", "DEL", "EM", "H1", "H2", "H3",
+        "H4", "H5", "H6", "HR", "LI", "OL", "P", "PRE", "S", "STRONG",
+        "TABLE", "TBODY", "TD", "TH", "THEAD", "TR", "UL"
+    ]);
+
+    function sanitizeMarkdownHtml(markdown) {
+        const source = window.marked?.parse
+            ? window.marked.parse(String(markdown || ""))
+            : String(markdown || "").replace(/[&<>"]/g, character => ({
+                "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"
+            })[character]);
+        const document = new DOMParser().parseFromString(source, "text/html");
+        const sanitizeChildren = parent => {
+            for (const node of Array.from(parent.childNodes)) {
+                if (node.nodeType !== Node.ELEMENT_NODE) continue;
+                if (!markdownTags.has(node.tagName)) {
+                    node.replaceWith(document.createTextNode(node.textContent || ""));
+                    continue;
+                }
+                for (const attribute of Array.from(node.attributes)) {
+                    if (node.tagName !== "A" || !["href", "title"].includes(attribute.name.toLowerCase())) {
+                        node.removeAttribute(attribute.name);
+                    }
+                }
+                if (node.tagName === "A") {
+                    const href = node.getAttribute("href") || "";
+                    if (!/^(https?:|mailto:)/i.test(href)) {
+                        node.removeAttribute("href");
+                    } else {
+                        node.setAttribute("rel", "noopener noreferrer");
+                    }
+                }
+                sanitizeChildren(node);
+            }
+        };
+        sanitizeChildren(document.body);
+        return document.body.innerHTML;
+    }
+
+    function renderPromptPreview(preview, markdown) {
+        if (preview) preview.innerHTML = sanitizeMarkdownHtml(markdown);
+    }
+
+    function setOutputFormatMode(editing) {
+        const editor = document.getElementById("cfgOutputFormatPrompt");
+        const preview = document.getElementById("cfgOutputFormatPreview");
+        const previewTab = document.getElementById("cfgOutputPreviewTab");
+        const editTab = document.getElementById("cfgOutputEditTab");
+        if (!editor || !preview || !previewTab || !editTab) return;
+        editor.hidden = !editing;
+        editor.style.display = editing ? "block" : "none";
+        preview.hidden = editing;
+        preview.style.display = editing ? "none" : "block";
+        previewTab.classList.toggle("active", !editing);
+        previewTab.setAttribute("aria-selected", String(!editing));
+        editTab.classList.toggle("active", editing);
+        editTab.setAttribute("aria-selected", String(editing));
+        if (!editing) renderPromptPreview(preview, editor.value);
+    }
 
     function getField(id) {
         const field = document.getElementById(id);
@@ -68,8 +128,13 @@
         }
         const corePrompt = document.getElementById("cfgCorePrompt");
         if (corePrompt) {
-            corePrompt.value = settings.core_system_prompt || "";
+            renderPromptPreview(corePrompt, settings.core_system_prompt || "");
         }
+        renderPromptPreview(
+            document.getElementById("cfgOutputFormatPreview"),
+            settings.output_format_prompt || ""
+        );
+        setOutputFormatMode(false);
         syncModelLabels(settings.model);
         return settings;
     };
@@ -133,6 +198,10 @@
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(settings)
             });
+            renderPromptPreview(
+                document.getElementById("cfgOutputFormatPreview"),
+                settings.output_format_prompt
+            );
             syncModelLabels(settings.model);
             window.closeSettings();
             if (typeof window.showToast === "function") {
@@ -175,4 +244,20 @@
             }
         }
     };
+
+    document.addEventListener("DOMContentLoaded", () => {
+        document.getElementById("cfgOutputPreviewTab")?.addEventListener(
+            "click", () => setOutputFormatMode(false)
+        );
+        document.getElementById("cfgOutputEditTab")?.addEventListener(
+            "click", () => setOutputFormatMode(true)
+        );
+        document.getElementById("cfgOutputFormatPrompt")?.addEventListener(
+            "input",
+            event => renderPromptPreview(
+                document.getElementById("cfgOutputFormatPreview"),
+                event.currentTarget.value
+            )
+        );
+    });
 })();

@@ -47,6 +47,7 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     fullname: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    avatar_url: Mapped[str] = mapped_column(Text, default="", nullable=False)
 
     openrouter_api_key: Mapped[str] = mapped_column(Text, default="", nullable=False)
     exa_api_key: Mapped[str] = mapped_column(Text, default="", nullable=False)
@@ -93,6 +94,7 @@ class User(Base):
             "username": self.username,
             "email": self.email,
             "fullname": self.fullname or "",
+            "avatar_url": self.avatar_url or "",
             "is_admin": bool(self.is_admin),
             "is_banned": bool(self.is_banned),
             "ban_reason": self.ban_reason or "",

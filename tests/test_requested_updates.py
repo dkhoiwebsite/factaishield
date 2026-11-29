@@ -1,13 +1,23 @@
 import asyncio
+import io
 import json
+import os
+import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
+
+import httpx
+from PIL import Image
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 import config
 import core
 import main
 import auth
+import audio_transcriber
 
 
 class GatekeeperPermissiveFactCheckTests(unittest.IsolatedAsyncioTestCase):
@@ -176,6 +186,103 @@ class FollowupSourceTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(source_json[0]["index"], 1)
         client.close.assert_awaited_once()
+
+
+class AvatarApiTests(unittest.IsolatedAsyncioTestCase):
+    async def test_avatar_upload_and_delete_update_user_and_file(self):
+        engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        main.database.Base.metadata.create_all(bind=engine)
+        test_sessions = sessionmaker(bind=engine, expire_on_commit=False)
+        with test_sessions() as session:
+            session.add(main.models.User(
+                id="avatar-test-user",
+                username="avatar_test",
+                email="avatar@example.test",
+                password_hash="unused",
+                created_at="2026-11-29 00:00:00",
+            ))
+            session.commit()
+
+        def override_db():
+            with test_sessions() as session:
+                yield session
+
+        main.app.dependency_overrides[main.get_current_user_dependency] = (
+            lambda: {"id": "avatar-test-user"}
+        )
+        main.app.dependency_overrides[main.database.get_db] = override_db
+        image_buffer = io.BytesIO()
+        Image.new("RGB", (8, 8), color=(12, 180, 210)).save(image_buffer, format="PNG")
+        with tempfile.TemporaryDirectory() as avatar_directory:
+            try:
+                with patch.object(main, "AVATAR_DIR", avatar_directory):
+                    transport = httpx.ASGITransport(app=main.app)
+                    async with httpx.AsyncClient(
+                        transport=transport,
+                        base_url="http://testserver",
+                    ) as client:
+                        uploaded = await client.post(
+                            "/api/auth/avatar",
+                            files={"file": ("avatar.png", image_buffer.getvalue(), "image/png")},
+                        )
+                        self.assertEqual(uploaded.status_code, 200, uploaded.text)
+                        avatar_url = uploaded.json()["avatar_url"]
+                        stored_path = os.path.join(
+                            avatar_directory,
+                            os.path.basename(avatar_url),
+                        )
+                        self.assertTrue(os.path.isfile(stored_path))
+                        with test_sessions() as session:
+                            account = session.execute(
+                                select(main.models.User).where(
+                                    main.models.User.id == "avatar-test-user"
+                                )
+                            ).scalar_one()
+                            self.assertEqual(account.avatar_url, avatar_url)
+                            self.assertEqual(account.to_dict()["avatar_url"], avatar_url)
+
+                        deleted = await client.delete("/api/auth/avatar")
+                        self.assertEqual(deleted.status_code, 200, deleted.text)
+                        self.assertEqual(deleted.json()["avatar_url"], "")
+                        self.assertFalse(os.path.exists(stored_path))
+                        with test_sessions() as session:
+                            account = session.execute(
+                                select(main.models.User).where(
+                                    main.models.User.id == "avatar-test-user"
+                                )
+                            ).scalar_one()
+                            self.assertEqual(account.avatar_url, "")
+            finally:
+                main.app.dependency_overrides.pop(main.get_current_user_dependency, None)
+                main.app.dependency_overrides.pop(main.database.get_db, None)
+                main.database.Base.metadata.drop_all(bind=engine)
+                engine.dispose()
+
+
+class WhisperFallbackTests(unittest.IsolatedAsyncioTestCase):
+    def test_whisper_retries_auto_language_when_voiced_audio_is_empty(self):
+        segment = SimpleNamespace(start=0.0, end=1.0, text="English speech")
+        model = Mock()
+        model.transcribe.side_effect = [([], None), ([segment], None)]
+        with (
+            patch.object(audio_transcriber, "convert_to_wav_16khz_mono", return_value=b"x" * 64),
+            patch.object(audio_transcriber, "_audio_has_voice_signal", return_value=True),
+            patch.object(audio_transcriber, "_get_whisper_model", return_value=model),
+        ):
+            transcript, segments = audio_transcriber.transcribe_audio_with_whisper(
+                b"audio bytes" * 8,
+                filename="clip.wav",
+                language="vi",
+            )
+
+        self.assertEqual(transcript, "English speech")
+        self.assertEqual(len(segments), 1)
+        self.assertEqual(model.transcribe.call_args_list[0].kwargs["language"], "vi")
+        self.assertIsNone(model.transcribe.call_args_list[1].kwargs["language"])
 
     async def test_primary_report_citation_index_matches_sources_json(self):
         client = SimpleNamespace(close=AsyncMock())

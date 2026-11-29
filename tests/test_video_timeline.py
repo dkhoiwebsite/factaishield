@@ -1,8 +1,10 @@
 import asyncio
+import io
 import os
 import sys
 import types
 import unittest
+import wave
 from unittest.mock import patch
 
 import numpy as np
@@ -13,6 +15,7 @@ with patch.dict(sys.modules, {"dotenv": _dotenv_stub}):
     import config
     import core
     import main
+    import audio_transcriber
 
 
 class _EncodedFrame:
@@ -58,6 +61,83 @@ class _FakeCompletions:
 
 
 class VideoTimelineTests(unittest.TestCase):
+    def test_video_audio_text_is_prioritized_over_keyframe_labels(self):
+        async def normalize():
+            return await core.normalize_input_data(
+                "",
+                [
+                    {"type": "text", "text": "keyframe-label " * 2200},
+                    {
+                        "type": "text",
+                        "text": "=== BẢN GỠ BĂNG LỜI THOẠI ===\n"
+                        + "spoken words " * 900,
+                    },
+                    {
+                        "type": "text",
+                        "text": "=== HỒ SƠ GIÁM ĐỊNH TÍN HIỆU ÂM THANH ===\n"
+                        + "acoustic details " * 500,
+                    },
+                ],
+                [],
+                max_chars=40000,
+            )
+
+        normalized = asyncio.run(normalize())
+        normalized_text = "\n".join(
+            item["text"] for item in normalized["contents"]
+            if item.get("type") == "text"
+        )
+        self.assertEqual(normalized_text.count("spoken words"), 900)
+        self.assertEqual(normalized_text.count("acoustic details"), 500)
+        self.assertLess(len(normalized_text), 40000)
+
+    def test_video_audio_uses_pyav_when_ffmpeg_cli_is_missing(self):
+        class FakeFrame:
+            def to_ndarray(self):
+                return np.array([[1000, -1000, 2000, -2000]], dtype=np.int16)
+
+        class FakeStream:
+            type = "audio"
+            index = 0
+
+        class FakeContainer:
+            streams = [FakeStream()]
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def decode(self, audio):
+                self.audio_index = audio
+                return [FakeFrame()]
+
+        class FakeResampler:
+            def __init__(self, **_kwargs):
+                pass
+
+            def resample(self, frame):
+                return [frame] if frame is not None else []
+
+        fake_av = types.SimpleNamespace(
+            open=lambda *_args, **_kwargs: FakeContainer(),
+            AudioResampler=FakeResampler,
+        )
+        with (
+            patch.object(audio_transcriber.subprocess, "run", side_effect=FileNotFoundError),
+            patch.dict(sys.modules, {"av": fake_av}),
+        ):
+            wav_bytes = audio_transcriber.extract_audio_from_video_ffmpeg(
+                b"container bytes " * 12, "mp4"
+            )
+
+        self.assertIsNotNone(wav_bytes)
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wav_file:
+            self.assertEqual(wav_file.getnchannels(), 1)
+            self.assertEqual(wav_file.getframerate(), 16000)
+            self.assertEqual(wav_file.getnframes(), 4)
+
     def test_video_sampling_ignores_three_frame_override_and_cleans_temp_file(self):
         captures = []
 

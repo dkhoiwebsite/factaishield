@@ -447,7 +447,7 @@
             width: 36px;
             height: 36px;
             border-radius: 50%;
-            background: var(--neon-gradient);
+            background: var(--accent-cyan);
             color: #ffffff;
             font-weight: 800;
             font-size: 0.9rem;
@@ -456,9 +456,12 @@
             justify-content: center;
             flex-shrink: 0;
             text-transform: uppercase;
-            box-shadow: 0 2px 8px var(--accent-glow);
+            border: 2px solid rgba(255, 255, 255, 0.72);
+            box-shadow: 0 2px 8px rgba(8, 145, 178, 0.28);
+            overflow: hidden;
         }
-        .user-avatar-circle.admin-avatar { background: #ff4d00; box-shadow: none; }
+        .user-avatar-circle.admin-avatar { background: #c64545; color: #ffffff; box-shadow: 0 2px 8px rgba(198, 69, 69, 0.3); }
+        .user-avatar-image { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: block; }
 
         .user-profile-meta { display: flex; flex-direction: column; overflow: hidden; flex: 1; }
         .user-profile-name { font-size: 0.86rem; font-weight: 700; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1632,6 +1635,33 @@
         .markdown-body code { font-family: 'JetBrains Mono', monospace; background: var(--code-bg); padding: 2px 5px; border-radius: 5px; font-size: 0.85em; color: var(--code-text); }
         .markdown-body a { color: var(--accent-cyan); text-decoration: none; font-weight: 600; }
         .markdown-body a:hover { text-decoration: underline; }
+        .settings-prompt-preview {
+            max-height: 360px;
+            overflow: auto;
+            padding: 12px;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            background: var(--bg-card);
+        }
+        .settings-prompt-mode { display: flex; gap: 6px; margin: 10px 0; }
+        .settings-prompt-mode-btn {
+            border: 1px solid var(--border);
+            border-radius: 7px;
+            padding: 7px 11px;
+            color: var(--text-secondary);
+            background: var(--bg-card);
+            cursor: pointer;
+            font: inherit;
+            font-size: 0.78rem;
+        }
+        .settings-prompt-mode-btn.active {
+            color: var(--text-primary);
+            border-color: var(--accent-cyan);
+            background: rgba(6, 182, 212, 0.12);
+        }
+        .settings-prompt-editor { min-height: 280px; }
+        .account-avatar-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+        .account-avatar-controls .form-hint { flex-basis: 100%; }
         .markdown-body a.inline-source-link, .followup-msg-ai a.inline-source-link { color: var(--accent-cyan); font-weight: 700; text-decoration: none; text-shadow: 0 0 8px rgba(34, 211, 238, 0.18); }
         .markdown-body a.inline-source-link:hover, .followup-msg-ai a.inline-source-link:hover { text-decoration: underline; cursor: pointer; }
 
@@ -4524,13 +4554,7 @@
         }
 
         button:hover {
-            transform: scale(0.985) !important;
             box-shadow: none !important;
-        }
-
-        button.interaction-throttled {
-            cursor: progress;
-            opacity: 0.76;
         }
 
         :root[data-theme="light"] body .taskbar,
@@ -7096,6 +7120,16 @@
                     <span style="font-size:0.74rem; color:var(--accent-cyan); margin-top:2px;" id="accModalCreated">Tham gia: --</span>
                 </div>
             </div>
+            <div class="account-avatar-controls">
+                <input type="file" id="avatarFileInput" accept="image/jpeg,image/png,image/webp,image/gif,image/bmp" hidden onchange="uploadUserAvatar(event)">
+                <button type="button" class="send-btn" onclick="document.getElementById('avatarFileInput').click()">
+                    <i class="fa-solid fa-image"></i> <span>Chọn ảnh đại diện</span>
+                </button>
+                <button type="button" class="send-btn" id="btnResetAvatar" onclick="resetUserAvatar()">
+                    <i class="fa-solid fa-rotate-left"></i> <span>Đặt lại mặc định</span>
+                </button>
+                <small class="form-hint">JPEG, PNG, WEBP, GIF hoặc BMP; tối đa 3 MB.</small>
+            </div>
 
             <div style="font-size:0.84rem; font-weight:800; color:var(--text-primary); border-bottom:1px solid var(--border); padding-bottom:6px;">
                 <i class="fa-solid fa-key" style="color:var(--accent-indigo);"></i> Thay Đổi Mật Khẩu
@@ -7172,13 +7206,18 @@
                             Quy tắc lõi &amp; chính sách xác minh (chỉ đọc)
                         </summary>
                         <p class="form-hint">Các quy tắc kiểm chứng, đối chiếu nguồn, an toàn và chấm điểm được khóa theo cấu hình hệ thống để bảo vệ độ chính xác.</p>
-                        <textarea id="cfgCorePrompt" class="form-control" rows="14" readonly disabled aria-label="Quy tắc lõi hệ thống, chỉ đọc"></textarea>
+                        <div id="cfgCorePrompt" class="markdown-body settings-prompt-preview" aria-label="Quy tắc lõi hệ thống, chỉ đọc"></div>
                     </details>
                 </div>
                 <div class="form-group">
-                    <label for="cfgOutputFormatPrompt">ĐỊNH DẠNG ĐẦU RA CÓ THỂ TÙY CHỈNH</label>
+                    <label>ĐỊNH DẠNG ĐẦU RA CÓ THỂ TÙY CHỈNH</label>
                     <small class="form-hint">Chỉ chỉnh cấu trúc và cách trình bày báo cáo. Các quy tắc kiểm chứng, đối chiếu nguồn và chấm điểm được hệ thống bảo vệ.</small>
-                    <textarea id="cfgOutputFormatPrompt" class="form-control" rows="18" placeholder="Định dạng đầu ra báo cáo..."></textarea>
+                    <div class="settings-prompt-mode" role="tablist" aria-label="Chế độ định dạng đầu ra">
+                        <button type="button" class="settings-prompt-mode-btn active" id="cfgOutputPreviewTab" role="tab" aria-selected="true">Xem trước</button>
+                        <button type="button" class="settings-prompt-mode-btn" id="cfgOutputEditTab" role="tab" aria-selected="false">Chỉnh sửa Markdown</button>
+                    </div>
+                    <div id="cfgOutputFormatPreview" class="markdown-body settings-prompt-preview" role="tabpanel"></div>
+                    <textarea id="cfgOutputFormatPrompt" class="form-control settings-prompt-editor" rows="18" placeholder="Định dạng đầu ra báo cáo..." hidden></textarea>
                 </div>
             </div>
 
@@ -7376,39 +7415,6 @@
             });
         }
 
-        const cooldowns = new WeakMap();
-        const cooldownMs = 1500;
-
-        document.addEventListener("click", (event) => {
-            if (event.target instanceof HTMLTextAreaElement && event.target.id === "userInput") {
-                event.stopImmediatePropagation();
-            }
-        }, true);
-
-        document.addEventListener("click", (event) => {
-            if (!(event.target instanceof Element)) return;
-            const control = event.target.closest("button, [onclick]");
-            if (!control || control.disabled) return;
-            if (control.closest(".guided-tour-controls")) return;
-            if (control.closest("#lightboxContainer.lightbox-architecture")) return;
-
-            const now = performance.now();
-            const blockedUntil = cooldowns.get(control) || 0;
-            if (now < blockedUntil) {
-                event.preventDefault();
-                event.stopImmediatePropagation();
-                return;
-            }
-
-            const nextAllowedAt = now + cooldownMs;
-            cooldowns.set(control, nextAllowedAt);
-            control.classList.add("interaction-throttled");
-            window.setTimeout(() => {
-                if (cooldowns.get(control) === nextAllowedAt) {
-                    control.classList.remove("interaction-throttled");
-                }
-            }, cooldownMs);
-        }, true);
     })();
 </script>
 <script>

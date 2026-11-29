@@ -63,39 +63,60 @@ flowchart TD
     DB --> VERIFY[SHA-256 provenance / history / forum]
 ```
 
-### Các tệp và thư mục
+### Cây thư mục mã nguồn
 
-| Tệp/thư mục | Trách nhiệm |
-|---|---|
-| `main.py` | FastAPI app, middleware, upload, chat/task lifecycle, API, khởi tạo DB và Railway-aware keep-alive. |
-| `core.py` | Gatekeeper, chuẩn hóa/khử trùng lặp, Exa grounding, tổng hợp OpenRouter, stream filters, lịch sử/diễn đàn và SHA-256. |
-| `config.py` | Nạp `.env`, mặc định Gemma, giới hạn, chính sách, trạng thái tác vụ và số keyframe video. |
-| `exa_search.py` | Exa Agent Runs, schema kết quả, polling/cancel, retry và chuẩn hóa citations. |
-| `auth.py` | Đăng ký/đăng nhập, password hashing, mã hóa BYOK, OTP email và kiểm tra quyền. |
-| `admin.py` | Router RBAC cho quản trị người dùng, bài viết, bình luận và báo cáo. |
-| `models.py` | SQLAlchemy models: `User`, `AuditHistory`, `ForumPost`, `ForumComment`, vote, report, session và notification. |
-| `database.py` | SQLite/Turso engine, session và bổ sung cột tương thích schema cũ. |
-| `schemas.py` | Pydantic request/response, cấu hình model, task lifecycle và provenance. |
-| `audio_transcriber.py` | Trích xuất audio video, STT có timestamp và các chỉ số acoustic dùng trong phân tích chéo. |
-| `main.py::extract_video_keyframes_with_timestamps` | Lấy mẫu 16–32 frame đều trên toàn thời lượng; giải phóng VideoCapture và file tạm sau xử lý. |
-| `index.html` | Giao diện web chính, khu vực tài khoản, workspace, history, forum, notification, admin và tour. |
-| `client_src/app.bundle.js` | Mã nguồn JavaScript giao diện được bảo vệ/đóng gói. |
-| `static/js/settings.js` | Hành vi giao diện cấu hình tài khoản/provider. |
-| `static/js/app.bundle.min.js` | Bundle tĩnh phục vụ production. |
-| `scripts/build_protected_assets.py` | Tạo bundle frontend được bảo vệ từ nguồn. |
-| `about.md` | Nội dung giới thiệu/tóm tắt quy trình và giới hạn hiển thị trên trang About. |
-| `instruction.md` | Hướng dẫn thao tác giao diện cho người dùng. |
-| `stats_config.json` | Các chỉ số tĩnh hiển thị trên giao diện; không phải kết quả benchmark tự xác nhận. |
-| `requirements.txt` | Các phụ thuộc ứng dụng, OpenCV và STT cục bộ; cấu hình thực tế cần đối chiếu với môi trường triển khai. |
-| `railpack.json` | Ép Railpack dùng Python 3.13 và chạy FastAPI với một Uvicorn worker sau Railway proxy. |
-| `package.json` | Script build frontend và dependency của quá trình đóng gói. |
+```text
+Fact_AI/
+├── admin.py
+├── architecture-overview.png
+├── audio_transcriber.py
+├── auth.py
+├── config.py
+├── core.py
+├── database.py
+├── DESIGN-claude.md
+├── exa_search.py
+├── factai_benchmark_report.png
+├── index.html
+├── main.py
+├── models.py
+├── schemas.py
+├── stats_config.json
+├── README.md
+├── about.md
+├── instruction.md
+├── package.json
+├── package-lock.json
+├── railpack.json
+├── requirements.txt
+├── client_src/
+│   └── app.bundle.js
+├── scripts/
+│   └── build_protected_assets.py
+├── static/
+│   ├── css/
+│   │   └── styles.css
+│   ├── images/
+│   │   └── architecture-overview.png
+│   └── js/
+│       ├── app.bundle.min.js
+│       └── settings.js
+└── tests/
+    ├── test_railway_history.py
+    ├── test_requested_updates.py
+    └── test_video_timeline.py
+```
+
+`factai_shield.db`, `.env`, `uploads/`, `node_modules/`, `.git/` và `__pycache__/` là dữ liệu cục bộ, cấu hình riêng hoặc nội dung sinh khi chạy/build; chúng không phải mã nguồn liệt kê ở trên. `static/js/app.bundle.min.js` được sinh từ `client_src/app.bundle.js` bởi `scripts/build_protected_assets.py`.
+
+Các mô-đun chính: `main.py` cung cấp FastAPI endpoints và vòng đời tác vụ; `core.py` xử lý chuẩn hóa, gatekeeper, grounding, tổng hợp và lịch sử; `audio_transcriber.py` xử lý STT và hồ sơ âm học; `models.py`, `database.py`, `auth.py` phụ trách lưu trữ và tài khoản; `admin.py` cung cấp RBAC; `schemas.py` định nghĩa request/response; `static/js/settings.js` quản lý cấu hình và xem trước Markdown.
 
 ### API chính
 
 | Nhóm | Endpoint tiêu biểu |
 |---|---|
 | Sức khỏe | `GET /api/ping`, `GET /health`, `GET /healthz` |
-| Xác thực/tài khoản | `POST /api/auth/register`, `/login`, `/logout`, `/change-password`, `/forgot-password`, `/reset-password`; `GET /api/auth/me` |
+| Xác thực/tài khoản | `POST /api/auth/register`, `/login`, `/logout`, `/change-password`, `/forgot-password`, `/reset-password`, `/avatar`; `DELETE /api/auth/avatar`; `GET /api/auth/me` |
 | BYOK/cấu hình | `GET/POST /api/config`, `POST /api/config/reset` |
 | Kiểm chứng | `POST /api/chat`, `POST /api/followup`, `POST /api/check-dedup` |
 | Task | `GET /api/tasks/{task_id}/status`, `GET /api/tasks/{task_id}/stream`, `POST /api/tasks/{task_id}/cancel` |
@@ -118,10 +139,17 @@ flowchart TD
 
 ### 4.2. Phân tích audio/video trước khi gửi Gemma
 
-- `process_uploaded_file` giữ giới hạn 25 MB. Video được giải mã thành keyframe JPEG và tách audio; audio được xử lý thành transcript có timestamp cùng acoustic profile. Metadata lưu vào lịch sử không chứa payload Base64 media.
+- `process_uploaded_file` giữ giới hạn media 25 MB. Video được giải mã thành keyframe JPEG; audio được trích theo thứ tự FFmpeg CLI, PyAV và pydub rồi chuẩn hóa thành WAV 16 kHz mono. Video không có track audio được ghi nhận riêng với lỗi giải mã. Transcript có timestamp và acoustic profile được đưa vào cùng nội dung keyframe.
 - `extract_video_keyframes_with_timestamps` chọn các chỉ số frame đều từ đầu tới cuối video, mặc định 24, tối thiểu 16 và tối đa 32. Keyframe được resize và gửi xen kẽ với nhãn timestamp để Gemma có thể so sánh các thời điểm.
 - Gatekeeper chỉ nhận tối đa bốn frame đại diện; bước tổng hợp cuối nhận toàn bộ keyframe đã chọn. Điều này tránh gửi đi toàn bộ ảnh nhiều lần trong cùng một lần phân tích.
 - Gemma không nghe trực tiếp audio; STT và acoustic profile được tạo cục bộ. Kết luận về TTS, voice clone, cắt ghép hay đồng bộ hình–tiếng chỉ là dấu hiệu hỗ trợ, không thay thế giám định chuyên môn.
+- Whisper thử nhận diện theo ngôn ngữ cấu hình trước; khi không ra transcript dù tín hiệu có giọng nói, hệ thống thử tự nhận diện ngôn ngữ và giảm ràng buộc VAD. Transcript/profil âm học được ưu tiên trong giới hạn ký tự và ngân sách context dành cho video.
+
+### Tài khoản và Settings
+
+- Người dùng có thể tải avatar JPEG/PNG/WEBP/GIF/BMP tối đa 3 MB hoặc đặt lại avatar chữ cái mặc định; backend kiểm tra MIME, nội dung ảnh và lưu bằng tên tệp ngẫu nhiên trong `uploads/avatars/`.
+- Quy tắc lõi hệ thống trong Settings được render Markdown ở chế độ chỉ đọc. Định dạng đầu ra có chế độ xem trước/chỉnh sửa Markdown; dữ liệu gửi/lấy vẫn đồng bộ qua `/api/config`.
+- Loading chỉ gắn với thao tác API. Nội dung `instruction.md` được cache trong trình duyệt sau lần tải đầu; Guided Tour và các thao tác UI cục bộ không dùng cooldown chung.
 
 ### 4.3. Khử trùng lặp ngữ nghĩa
 
@@ -143,7 +171,7 @@ SHA-256(report_id | created_at | ai_analysis | JSON(sources_verified, sort_keys=
 - Mật khẩu dùng PBKDF2-HMAC-SHA256 100.000 vòng; so sánh bí mật/admin key dùng `secrets.compare_digest`.
 - OTP khôi phục mật khẩu sáu chữ số gửi qua Gmail SMTP; cấu hình bằng các biến `FACTAI_SMTP_*`.
 - Sliding-window limiter kết hợp giới hạn burst/F5 và giới hạn endpoint; middleware kiểm tra same-origin, xác thực session/RBAC và bảo vệ tệp/đường dẫn upload.
-- `AsyncTaskManager` theo dõi vòng đời task; `asyncio.BoundedSemaphore(2)` giới hạn đồng thời tác vụ AI. Stream có cơ chế dừng/hủy và giải phóng semaphore.
+- `AsyncTaskManager` theo dõi vòng đời task; `asyncio.BoundedSemaphore(1)` giới hạn đồng thời một tác vụ AI. Stream có cơ chế dừng/hủy và giải phóng semaphore.
 
 ## 5. Hướng dẫn triển khai
 
@@ -159,9 +187,11 @@ SHA-256(report_id | created_at | ai_analysis | JSON(sources_verified, sort_keys=
 
 3. Frontend đã có bundle tĩnh. Khi sửa `client_src/app.bundle.js`, chạy `npm ci` nếu chưa có dependencies, sau đó `npm run build:protected-assets`.
 
+Chạy kiểm thử từ thư mục dự án bằng `python -m unittest discover -s tests` (hoặc chọn riêng `test_railway_history`, `test_video_timeline`, `test_requested_updates`). Bộ test video kiểm tra fallback PyAV khi thiếu FFmpeg; test tài khoản kiểm tra tải/xóa avatar.
+
 ### Railway Free (khuyến nghị)
 
-Triển khai native bằng Railpack (không dùng Docker). `railpack.json` ép provider Python 3.13 để Railway không chọn nhầm Node do dự án có `package.json`; frontend production đã được đóng gói sẵn trong `static/js/app.bundle.min.js`. Start command lấy cổng từ `PORT`, bật proxy headers và chỉ chạy một worker vì task manager, rate limiter và semaphore lưu trạng thái trong RAM. Đặt `RAILPACK_DEPLOY_APT_PACKAGES=ffmpeg` trong Railway để cài FFmpeg runtime cho xử lý audio/video.
+Triển khai native bằng Railpack (không dùng Docker). `railpack.json` ép provider Python 3.13 để Railway không chọn nhầm Node do dự án có `package.json`; frontend production đã được đóng gói sẵn trong `static/js/app.bundle.min.js`. Start command lấy cổng từ `PORT`, bật proxy headers và chỉ chạy một worker vì task manager, rate limiter và semaphore lưu trạng thái trong RAM. Có thể cài FFmpeg CLI để ưu tiên giải mã nhanh; PyAV/pydub là các fallback nếu FFmpeg không dùng được.
 
 Đặt các biến môi trường ứng dụng trên Railway (không đưa secret thật vào Git):
 

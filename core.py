@@ -2353,14 +2353,36 @@ async def normalize_input_data(
     text: str,
     contents: list,
     urls: list,
-    max_chars: int = 10000,
+    max_chars: int = 50000,
     session_sources: list = None,
 ) -> dict:
     clean_text = _normalize_user_text(text)
     truncated = len(clean_text) > max_chars
     clean_text = clean_text[:max_chars].rstrip()
     remaining = max(0, max_chars - len(clean_text))
+    audio_text_markers = (
+        "BẢN GỠ BĂNG LỜI THOẠI",
+        "TIMESTAMPED TRANSCRIPT",
+        "HỒ SƠ GIÁM ĐỊNH TÍN HIỆU ÂM THANH",
+        "KẾT THÚC HỒ SƠ GIÁM ĐỊNH ÂM HỌC",
+    )
+    has_audio_text = any(
+        (
+            isinstance(item, str)
+            or isinstance(item, dict) and item.get("type") == "text"
+        )
+        and any(
+            marker.casefold() in str(
+                item if isinstance(item, str) else item.get("text") or ""
+            ).casefold()
+            for marker in audio_text_markers
+        )
+        for item in contents or []
+    )
+    media_text_reserve = min(24000, remaining) if has_audio_text else 0
+    regular_text_budget = max(0, remaining - media_text_reserve)
     normalized_contents = []
+    priority_texts = []
     documents = []
     document_pattern = re.compile(
         r"---\s*NỘI DUNG\s+(?:TỆP(?:\s+(?:PDF|EXCEL))?|VĂN BẢN TRONG TỆP WORD)"
@@ -2406,9 +2428,22 @@ async def normalize_input_data(
                 normalized = "\n".join(
                     part for part in preview_parts if part.strip()
                 )
-            if len(normalized) > remaining:
-                normalized = normalized[:remaining].rstrip()
+            is_audio_priority = any(
+                marker.casefold() in normalized.casefold()
+                for marker in audio_text_markers
+            )
+            if is_audio_priority:
+                if len(normalized) > remaining:
+                    normalized = normalized[:remaining].rstrip()
+                    truncated = True
+                remaining -= len(normalized)
+                if normalized:
+                    priority_texts.append(normalized)
+                continue
+            if len(normalized) > regular_text_budget:
+                normalized = normalized[:regular_text_budget].rstrip()
                 truncated = True
+            regular_text_budget -= len(normalized)
             remaining -= len(normalized)
             if normalized:
                 normalized_contents.append({"type": "text", "text": normalized})
@@ -2431,6 +2466,12 @@ async def normalize_input_data(
                 raise ValueError("Dữ liệu video gốc không hợp lệ.")
             normalized_contents.append(item)
 
+    normalized_contents.extend(
+        {"type": "text", "text": text}
+        for text in priority_texts
+        if text
+    )
+
     existing_text = "\n".join(
         item.get("text", "")
         for item in normalized_contents
@@ -2445,7 +2486,10 @@ async def normalize_input_data(
             normalized_contents.insert(0, {"type": "text", "text": clean_text})
 
     if truncated:
-        warning = "[HỆ THỐNG]: Nội dung văn bản vượt quá giới hạn 10.000 ký tự và đã được cắt bớt."
+        warning = (
+            f"[HỆ THỐNG]: Nội dung văn bản vượt quá giới hạn {max_chars:,} ký tự "
+            "và đã được cắt bớt."
+        )
         if not any(
             item.get("type") == "text" and warning in item.get("text", "")
             for item in normalized_contents
@@ -3158,23 +3202,62 @@ def _fit_context_to_token_budget(
     ]
     user_characters = sum(map(len, user_text))
     has_audio_video_context = any(
-        isinstance(item, dict) and item.get("type") in {"input_audio", "video_url"}
+        isinstance(item, dict) and (
+            item.get("type") in {"input_audio", "video_url"}
+            or (
+                item.get("type") == "text"
+                and any(marker in str(item.get("text") or "").casefold() for marker in (
+                    "bản gỡ băng lời thoại",
+                    "timestamped transcript",
+                    "hồ sơ giám định tín hiệu âm thanh",
+                    "kết thúc hồ sơ giám định âm học",
+                    "ảnh keyframe #",
+                    "khung hình tại",
+                ))
+            )
+        )
         for item in user_content
     )
     user_share = 0.70 if has_audio_video_context else 0.55
     user_budget = min(user_characters, max(0, int(remaining * user_share) * 3))
     evidence_budget = max(0, (remaining * 3) - user_budget)
-
-    budget_left = user_budget
+    audio_text_markers = (
+        "bản gỡ băng lời thoại",
+        "timestamped transcript",
+        "hồ sơ giám định tín hiệu âm thanh",
+        "kết thúc hồ sơ giám định âm học",
+    )
+    audio_priority_chars = sum(
+        len(str(item.get("text") or ""))
+        for item in user_content
+        if isinstance(item, dict)
+        and item.get("type") == "text"
+        and any(
+            marker in str(item.get("text") or "").casefold()
+            for marker in audio_text_markers
+        )
+    )
+    audio_priority_budget = min(audio_priority_chars, int(user_budget * 0.7))
+    regular_budget = user_budget - audio_priority_budget
+    audio_budget_left = audio_priority_budget
+    regular_budget_left = regular_budget
     fitted_content = []
     for item in user_content:
         if not isinstance(item, dict) or item.get("type") != "text":
             fitted_content.append(item)
             continue
         text = str(item.get("text") or "")
-        if len(text) > budget_left:
-            text = text[:budget_left].rstrip()
-        budget_left -= len(text)
+        is_audio_priority = any(
+            marker in text.casefold() for marker in audio_text_markers
+        )
+        if is_audio_priority:
+            if len(text) > audio_budget_left:
+                text = text[:audio_budget_left].rstrip()
+            audio_budget_left -= len(text)
+        else:
+            if len(text) > regular_budget_left:
+                text = text[:regular_budget_left].rstrip()
+            regular_budget_left -= len(text)
         if text:
             fitted_content.append({"type": "text", "text": text})
 
@@ -4045,7 +4128,7 @@ async def ai_engine(
         yield "- Đang nhận diện các mệnh đề cần kiểm chứng từ prompt gốc của người dùng.\n"
         try:
             normalized = await normalize_input_data(
-                prompt, contents or [], found_urls, max_chars=10000,
+                prompt, contents or [], found_urls, max_chars=50000,
             )
             user_content = normalized["contents"]
             if not user_content:
