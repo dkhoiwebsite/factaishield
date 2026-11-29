@@ -3302,9 +3302,9 @@ function createChatUserMessage(reportId, prompt, urls, urlTitles, files, pastedI
         } else if (file.type.startsWith('video/')) {
             mediaHtml.push(`<video src="${previewUrl}" controls playsinline class="user-video-item"></video>`);
         } else if (file.type.startsWith('audio/')) {
-            mediaHtml.push(`<div style="padding:6px; background:var(--bg-surface); border:1px solid var(--border); border-radius:8px;"><div style="font-size:0.72rem; color:var(--text-secondary); font-weight:600; margin-bottom:4px;"><i class="fa-solid fa-microphone-lines"></i> ${filename}</div><audio controls src="${previewUrl}" style="width:100%; height:32px;"></audio></div>`);
+            mediaHtml.push(`<div class="user-audio-card"><div class="user-audio-label"><i class="fa-solid fa-microphone-lines"></i> ${filename}</div><audio controls src="${previewUrl}" style="height:32px;"></audio></div>`);
         } else {
-            mediaHtml.push(`<div style="display:flex; flex-wrap:wrap; gap:6px;"><span style="background:rgba(255,255,255,0.12); padding:5px 8px; border-radius:6px; font-size:0.76rem;"><i class="fa-solid fa-file"></i> ${filename}</span></div>`);
+            mediaHtml.push(`<div class="user-file-card"><i class="fa-solid fa-file"></i> ${filename}</div>`);
         }
     }
 
@@ -3323,9 +3323,9 @@ function createChatUserMessage(reportId, prompt, urls, urlTitles, files, pastedI
         } else if (media.type === 'video') {
             mediaHtml.push(`<video src="${source}" controls playsinline class="user-video-item"></video>`);
         } else if (media.type === 'audio') {
-            mediaHtml.push(`<div><i class="fa-solid fa-microphone-lines"></i> ${filename}<audio controls src="${source}" style="width:100%; height:32px;"></audio></div>`);
+            mediaHtml.push(`<div class="user-audio-card"><div class="user-audio-label"><i class="fa-solid fa-microphone-lines"></i> ${filename}</div><audio controls src="${source}" style="height:32px;"></audio></div>`);
         } else {
-            mediaHtml.push(`<a href="${source}" download>${filename}</a>`);
+            mediaHtml.push(`<a class="user-file-card" href="${source}" download><i class="fa-solid fa-file"></i> ${filename}</a>`);
         }
     }
 
@@ -4691,23 +4691,23 @@ async function loadHistoryItemToChatDirect(item, targetSessionOverride = null) {
                 } else if (m.type === 'video') {
                     videoItems.push(`<video src="${fullUrl}" controls playsinline class="user-video-item"></video>`);
                 } else if (m.type === 'audio') {
-                    let audioBlock = `<div style="padding:8px; background:var(--bg-surface); border-radius:8px; border:1px solid var(--border);">
-                        <div style="font-size:0.74rem; color:rgba(255,255,255,0.85); font-weight:600; margin-bottom:6px;">
+                    let audioBlock = `<div class="user-audio-card">
+                        <div class="user-audio-label">
                             <i class="fa-solid fa-microphone-lines" style="color:var(--audio-badge-color);"></i> ${escapeHtml(m.filename || 'Audio')}
                         </div>
                         <audio controls src="${fullUrl}" style="width:100%; height:32px; margin-bottom:6px;"></audio>`;
                     if (m.extracted_text) {
-                        audioBlock += `<div style="font-size:0.78rem; color:rgba(255,255,255,0.75); line-height:1.5; max-height:120px; overflow-y:auto; font-style:italic;">
-                            <strong style="color:var(--audio-badge-color);">Văn bản liên quan:</strong> ${escapeHtml(m.extracted_text.substring(0, 300))}${m.extracted_text.length > 300 ? '...' : ''}
+                        audioBlock += `<div class="user-audio-transcript">
+                            <strong>Văn bản liên quan:</strong> ${escapeHtml(m.extracted_text.substring(0, 300))}${m.extracted_text.length > 300 ? '...' : ''}
                         </div>`;
                     }
                     audioBlock += `</div>`;
                     audioItems.push(audioBlock);
                 } else {
                     docItems.push(`
-                    <div style="background:rgba(255,255,255,0.08); border:1px solid var(--border); padding:8px 12px; border-radius:6px; display:flex; align-items:center; justify-content:space-between;">
+                    <div class="user-file-card">
                         <span style="font-size:0.82rem; font-weight:600;"><i class="fa-solid fa-file-lines" style="color:var(--accent-cyan); margin-right:6px;"></i>${escapeHtml(m.filename || 'Tài liệu')}</span>
-                        <a href="${fullUrl}" download target="_blank" style="background:var(--accent-cyan); color:#fff; padding:3px 8px; border-radius:5px; font-size:0.72rem; text-decoration:none;">Tải về</a>
+                        <a class="user-file-download" href="${fullUrl}" download target="_blank">Tải về</a>
                     </div>`);
                 }
             });

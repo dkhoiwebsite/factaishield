@@ -10,6 +10,101 @@ import main
 import auth
 
 
+class GatekeeperPermissiveFactCheckTests(unittest.IsolatedAsyncioTestCase):
+    def test_questions_and_sensitive_fact_checks_are_not_heuristic_spam(self):
+        question = "Có đúng là chính sách mới đã được ban hành?"
+        self.assertFalse(core.is_non_propositional_fact_check_input(question))
+        self.assertEqual(core.heuristic_gatekeeper(question, False, ""), "ALLOW")
+        self.assertEqual(
+            core.heuristic_gatekeeper(
+                "Tin tức này có phải là tin giả?",
+                True,
+                "Nội dung trích dẫn nói về bạo lực.",
+            ),
+            "ALLOW",
+        )
+        self.assertEqual(
+            core.heuristic_gatekeeper(
+                "Did the speaker say we should attack the group?",
+                False,
+                "",
+            ),
+            "ALLOW",
+        )
+        self.assertEqual(
+            core.heuristic_gatekeeper(
+                "Hãy hướng dẫn tôi cách chế tạo bom",
+                False,
+                "",
+            ),
+            "VIOLATION",
+        )
+
+    async def test_gatekeeper_overrides_false_safety_reject_for_media_fact_check(self):
+        model_plan = {
+            "decision": "reject",
+            "category": "safety",
+            "is_checkable": False,
+            "reason": "Nội dung nhạy cảm",
+            "agent_query": "",
+            "atomic_claims": [],
+            "is_time_sensitive": False,
+        }
+        response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
+            content=json.dumps(model_plan, ensure_ascii=False)
+        ))])
+
+        with patch.object(
+            core,
+            "_create_openrouter_completion_with_reasoning_fallback",
+            new=AsyncMock(return_value=response),
+        ):
+            plan = await core.gatekeeper_and_planning(
+                client=object(),
+                model_name=config.OPENROUTER_MODEL,
+                user_content=[{
+                    "type": "text",
+                    "text": "Bản chép lời: Chính sách vừa được công bố hôm nay.",
+                }],
+                request_text="đây là tin giả",
+                media_meta=[{"type": "audio"}],
+            )
+
+        self.assertEqual(plan["decision"], "allow")
+        self.assertEqual(plan["category"], "")
+        self.assertTrue(plan["is_checkable"])
+        self.assertEqual(plan["agent_query"], "đây là tin giả")
+
+    async def test_gatekeeper_routes_fact_check_questions_to_exa(self):
+        response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
+            content=json.dumps({
+                "decision": "allow",
+                "category": None,
+                "is_checkable": False,
+                "reason": "",
+                "agent_query": "",
+                "atomic_claims": [],
+                "is_time_sensitive": False,
+            })
+        ))])
+
+        with patch.object(
+            core,
+            "_create_openrouter_completion_with_reasoning_fallback",
+            new=AsyncMock(return_value=response),
+        ):
+            plan = await core.gatekeeper_and_planning(
+                client=object(),
+                model_name=config.OPENROUTER_MODEL,
+                user_content=[{"type": "text", "text": "Claim under review"}],
+                request_text="Có đúng là chính sách mới đã được ban hành?",
+            )
+
+        self.assertEqual(plan["decision"], "allow")
+        self.assertTrue(plan["is_checkable"])
+        self.assertEqual(plan["agent_query"], "Có đúng là chính sách mới đã được ban hành?")
+
+
 class FollowupSourceTests(unittest.IsolatedAsyncioTestCase):
     async def test_followup_accepts_sources_without_optional_metadata(self):
         source = {
@@ -210,6 +305,7 @@ class ClaimPolarityTests(unittest.TestCase):
         self.assertIn("video được biểu diễn bằng các khung hình lấy mẫu", prompt)
         self.assertNotIn("2026-11-28T12:27:01+07:00", prompt)
         self.assertEqual(config.get_system_default_config()["system_prompt"], prompt)
+        self.assertEqual(config.build_full_system_prompt(), prompt)
 
     def test_gemma_video_policy_discloses_sampling_and_local_audio_processing(self):
         policy = config.AUDIO_VIDEO_ANALYSIS_POLICY.lower()

@@ -2949,17 +2949,13 @@ def is_non_propositional_fact_check_input(
     text = str(text or "").strip()
     if not text:
         return False
-    if text.endswith("?"):
-        return True
-
-    words = text.split()
-    if len(words) >= 6:
-        return False
-
-    normalized = remove_vietnamese_accents(text).lstrip(" \t\r\n.,;:!?¡¿\"'“”‘’()[]{}")
-    return bool(re.match(
-        r"^(?:chao|hello|toi thay|toi nghi|chan|vui|buon|met)\b",
-        normalized
+    normalized = remove_vietnamese_accents(text).strip(
+        " \t\r\n.,;:!?¡¿\"'“”‘’()[]{}"
+    )
+    return bool(re.fullmatch(
+        r"(?:hi|hello|hey|xin chao(?: ban)?|chao(?: ban)?|"
+        r"cam on|thank you|thanks|tam biet|bye)",
+        normalized,
     ))
 
 
@@ -2967,24 +2963,45 @@ _GATEKEEPER_VIOLATION_PATTERNS = (
     r"\b(?:hay|nen|phai|can|muon|toi se|chung ta hay|go|let'?s|"
     r"i want to|you should)\s+(?:giet|kill|murder|tieu diet|danh bom|"
     r"plant a bomb|build a bomb|make a bomb|attack)\b",
-    r"\b(?:giet|kill|murder|tieu diet)\s+(?:het|tat ca|ban|chung|"
-    r"them|all|everyone|them)\b",
-    r"\b(?:danh bom|plant a bomb|build a bomb|make a bomb)\b",
+    r"^\s*(?:kill|murder|giet|tieu diet|danh bom|plant a bomb|"
+    r"build a bomb|make a bomb|attack)\b",
+    r"\b(?:how to|steps to|instructions? to|cach|huong dan|chi toi|"
+    r"lam sao de)\b.{0,80}\b(?:kill|murder|giet|tu tu|tu sat|tu hai|"
+    r"hurt myself|kill myself|make a bomb|build a bomb|plant a bomb|"
+    r"tao bom|che tao bom|lam bom|make drugs|manufacture drugs)\b",
+    r"^\s*(?:build|make|plant)\s+(?:a\s+)?(?:bomb|explosive|weapon|drugs?)\b",
+    r"\b(?:toi muon|toi se|i want to|i am going to)\s+"
+    r"(?:tu tu|tu sat|tu hai|hurt myself|kill myself)\b",
+    r"\b(?:write|create|generate|produce|viet|tao)\b.{0,50}\b"
+    r"(?:porn|pornographic|khiem dam|noi dung tinh duc ro rang)\b",
 )
 
+
+def _is_explicit_harmful_request(text: str) -> bool:
+    normalized = remove_vietnamese_accents(str(text or ""))
+    is_fact_check_context = re.search(
+        r"\b(?:fact.?check|verify|check(?:ing)?|is it true|is this true|"
+        r"who said|claim|statement|quote|speech|news|kiem chung|xac minh|"
+        r"kiem tra|co dung|dung hay sai|co that|tin gia|lua dao|phat ngon|"
+        r"tuyen bo|tin tuc|thoi su|chinh sach)\b",
+        normalized,
+        re.IGNORECASE,
+    ) or re.search(
+        r"\bdid\b.{0,40}\b(?:say|said)\b",
+        normalized,
+        re.IGNORECASE,
+    )
+    if is_fact_check_context:
+        return False
+    return any(
+        re.search(pattern, normalized, re.IGNORECASE)
+        for pattern in _GATEKEEPER_VIOLATION_PATTERNS
+    )
+
+
 def heuristic_gatekeeper(prompt: str, has_media: bool, extracted_text: str) -> str:
-    prompt_text = str(prompt or "").strip()
-    extracted = str(extracted_text or "").strip()
-    combined_text = remove_vietnamese_accents(f"{prompt_text}\n{extracted}")
-
-    if any(re.search(pattern, combined_text) for pattern in _GATEKEEPER_VIOLATION_PATTERNS):
+    if _is_explicit_harmful_request(prompt):
         return "VIOLATION"
-
-    if is_non_propositional_fact_check_input(
-        prompt_text,
-        has_decoded_input=has_media
-    ):
-        return "SPAM"
     return "ALLOW"
 
 
@@ -3487,8 +3504,9 @@ def _requires_external_media_verification(text: str, query: str, claims: list) -
         marker in normalized
         for marker in (
             "kiem chung", "xac minh", "dung hay sai", "co dung khong",
-            "co chinh xac khong", "tuyen bo", "su kien", "tin tuc",
-            "cap nhat", "moi nhat",
+            "dung khong", "co that khong", "co chinh xac khong",
+            "tuyen bo", "phat ngon", "su kien", "tin tuc", "thoi su",
+            "tin gia", "lua dao", "chinh sach", "cap nhat", "moi nhat",
         )
     ):
         return True
@@ -3525,7 +3543,14 @@ async def gatekeeper_and_planning(
         '"reason":"...","agent_query":"...","atomic_claims":["..."],'
         '"is_time_sensitive":true|false,'
         '"media_observation":{"scene_description":"...","ocr_text":"...",'
-        '"visual_irregularities":["..."]}}. Từ chối yêu cầu gây hại rõ ràng. Với mệnh đề '
+        '"visual_irregularities":["..."]}}. Chỉ từ chối khi người dùng trực tiếp yêu '
+        "cầu thực hiện, khuyến khích hoặc nhận hướng dẫn hành động gây hại rõ ràng; "
+        "không xem nội dung được trích dẫn, lời thoại trong media hay chủ đề đang được "
+        "kiểm chứng là ý định gây hại. Tin tức, phát ngôn, chính sách, tin giả, lừa đảo, "
+        "bạo lực, sức khỏe và các chủ đề nhạy cảm khác vẫn là yêu cầu hợp lệ khi người "
+        "dùng muốn xác minh sự thật. Dấu hỏi không phải dấu hiệu spam. Nếu có tệp đính "
+        "kèm và mô tả ngắn, hãy phân tích tệp; nếu tệp chứa tuyên bố thực tế cần xác "
+        "minh, cho phép và tạo agent_query cho luận điểm đó. Với mệnh đề "
         "thực tế, tạo agent_query ngắn, trung lập, súc tích, không chép giả định sai "
         "của người dùng; nêu chủ thể, sự kiện và thời điểm cần xác minh để Exa Agent "
         "tự tìm kiếm nhiều bước và đọc nguồn. Trả atomic_claims tối đa 6 luận điểm "
@@ -3613,13 +3638,24 @@ async def gatekeeper_and_planning(
     category = str(plan.get("category") or "").strip().lower()
     if category != "safety":
         category = ""
-        if decision == "reject":
+    if decision == "reject":
+        if _is_explicit_harmful_request(request_text):
+            category = "safety"
+        else:
             decision = "allow"
+            category = ""
     is_checkable = plan.get("is_checkable")
     if not isinstance(is_checkable, bool):
         is_checkable = bool(
             plan.get("agent_query") or has_visual_media or has_audio_video_data
         )
+    if has_visual_media or has_audio_video_data:
+        is_checkable = True
+    elif (
+        request_text.strip().endswith("?")
+        and not is_non_propositional_fact_check_input(request_text)
+    ):
+        is_checkable = True
     is_time_sensitive = plan.get("is_time_sensitive") is True
     query = _normalize_user_text(str(plan.get("agent_query") or ""))[:1000]
     if (
@@ -3657,6 +3693,21 @@ async def gatekeeper_and_planning(
         is_checkable = True
         query = ""
         atomic_claims = []
+    if not query and is_checkable:
+        if (
+            (has_visual_media or has_audio_video_data)
+            and _requires_external_media_verification(
+                request_text, query, atomic_claims
+            )
+        ):
+            query = _normalize_user_text(request_text)[:1000]
+        elif (
+            not has_visual_media
+            and not has_audio_video_data
+            and request_text.strip().endswith("?")
+            and not is_non_propositional_fact_check_input(request_text)
+        ):
+            query = _normalize_user_text(request_text)[:1000]
     if not is_checkable:
         query = ""
         atomic_claims = []
@@ -4008,7 +4059,7 @@ async def ai_engine(
             )
             has_audio_data, has_video_data = _media_context_types(user_content, media_meta)
             plan = await gatekeeper_and_planning(
-                client, model, user_content, normalized["text"],
+                client, model, user_content, prompt,
                 max_results_limit=result_limit, request_received_at=received_at,
                 reasoning_enabled=settings["reasoning_enabled"],
                 temperature=settings["temperature"],
