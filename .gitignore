@@ -4,3 +4,4 @@ uploads/
 .env
 .env
 .env
+static/videos/*.mp4
