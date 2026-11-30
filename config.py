@@ -193,6 +193,14 @@ WHISPER_ENABLE = os.getenv("FACTAI_WHISPER_ENABLE", "true").strip().lower() in (
 AI_CALL_COOLDOWN_SECONDS = float(os.getenv("FACTAI_AI_COOLDOWN", "2.5"))
 AI_MAX_RETRY_ATTEMPTS = int(os.getenv("FACTAI_AI_MAX_RETRY", "3"))
 AI_SEMAPHORE_TIMEOUT_SECONDS = float(os.getenv("FACTAI_AI_SEMAPHORE_TIMEOUT", "300.0"))
+TRIAL_MAX_USES = max(0, int(os.getenv("FACTAI_TRIAL_MAX_USES", "2")))
+TRIAL_SHARED_KEY_COOLDOWN_SECONDS = max(
+    0.0, float(os.getenv("FACTAI_TRIAL_SHARED_KEY_COOLDOWN", "3.5"))
+)
+TRIAL_QUEUE_MAX_SIZE = max(1, int(os.getenv("FACTAI_TRIAL_QUEUE_MAX", "8")))
+TRIAL_QUEUE_TIMEOUT_SECONDS = max(
+    10.0, float(os.getenv("FACTAI_TRIAL_QUEUE_TIMEOUT", "120.0"))
+)
 
 # ------------------------------------------------------------------------------
 # 6. CẤU HÌNH GỬI EMAIL KHÔI PHỤC MẬT KHẨU QUA GMAIL SMTP

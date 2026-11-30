@@ -51,6 +51,7 @@ class User(Base):
 
     openrouter_api_key: Mapped[str] = mapped_column(Text, default="", nullable=False)
     exa_api_key: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    trial_uses_used: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     settings_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     created_at: Mapped[str] = mapped_column(String(32), nullable=False)
 
@@ -100,7 +101,8 @@ class User(Base):
             "ban_reason": self.ban_reason or "",
             "created_at": self.created_at or "",
             "has_custom_settings": bool(self.settings_json and self.settings_json != "{}"),
-            "has_configured_keys": bool(self.openrouter_api_key)
+            "has_configured_keys": bool(self.openrouter_api_key),
+            "trial_uses_used": int(self.trial_uses_used or 0)
         }
 
 

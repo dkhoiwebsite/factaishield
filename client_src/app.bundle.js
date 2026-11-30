@@ -267,7 +267,7 @@ function friendlyApiErrorMessage(errorData, status) {
     const combined = `${message} ${JSON.stringify(errorData || {})}`.toUpperCase();
 
     if (status === 429 || combined.includes("429") || combined.includes("RESOURCE_EXHAUSTED")) {
-        if (message.includes("Một yêu cầu kiểm duyệt khác đang được xử lý")) {
+        if (message) {
             return message;
         }
         return "⚠️ Dịch vụ đang quá tải hoặc đã chạm giới hạn sử dụng. Vui lòng thử lại sau ít phút.";
@@ -394,7 +394,9 @@ const GATEKEEPER_GROUP_B_MSG =
     "cộng có thể đối soát thực tế. Nếu bạn có thông tin nghi vấn hoặc tin tức cần xác minh, " +
     "hãy gửi cho hệ thống nhé!";
 
-const API_KEYS_REQUIRED_MSG = "Vui lòng cấu hình OpenRouter API Key trong Cài đặt.";
+const API_KEYS_REQUIRED_MSG =
+    "Hãy mở Cấu hình hệ thống để nhập OpenRouter API Key và Exa API Key cá nhân. " +
+    "Bạn cũng có thể xem video hướng dẫn lấy key trong mục Hướng dẫn sử dụng.";
 
 // [VẤN ĐỀ 4] Thông báo dừng phiên
 const STOPPED_BY_USER_TEXT = "🛑 *(Đã dừng tạo theo yêu cầu người dùng)*";
@@ -3793,12 +3795,13 @@ async function send(forceSend = false, payloadOverride = null) {
                 let errBanner = "";
 
                 if (res.status === 429) {
-                    errBanner = errData.message || "⚠️ Quá nhiều yêu cầu. Vui lòng thử lại sau!";
+                    errBanner = errData.message || errData.detail ||
+                        "⚠️ Quá nhiều yêu cầu. Vui lòng thử lại sau!";
                 } else if (errData.code === "API_KEYS_REQUIRED" || (errData.message && errData.message.includes("Cài đặt trước khi sử dụng"))) {
-                    showToast("Vui lòng nhập đầy đủ API Key cá nhân trong Cài đặt!", "fa-solid fa-key");
+                    errBanner = errData.message || errData.detail || API_KEYS_REQUIRED_MSG;
+                    showToast(errBanner, "fa-solid fa-key");
                     openSettings();
                     switchTab('tab-general', document.getElementById('tabBtnGeneral'));
-                    errBanner = API_KEYS_REQUIRED_MSG;
                 } else {
                     errBanner = friendlyApiErrorMessage(errData, res.status);
                 }
@@ -4554,10 +4557,10 @@ async function handleRegenerate(reportId) {
             const errData = await res.json().catch(() => ({}));
             let errBanner = "";
             if (errData.code === "API_KEYS_REQUIRED" || (errData.message && errData.message.includes("Cài đặt trước khi sử dụng"))) {
-                showToast("Vui lòng nhập đầy đủ API Key cá nhân trong Cài đặt!", "fa-solid fa-key");
+                errBanner = errData.message || errData.detail || API_KEYS_REQUIRED_MSG;
+                showToast(errBanner, "fa-solid fa-key");
                 openSettings();
                 switchTab('tab-general', document.getElementById('tabBtnGeneral'));
-                errBanner = API_KEYS_REQUIRED_MSG;
             } else {
                 errBanner = friendlyApiErrorMessage(errData, res.status);
             }
@@ -5817,10 +5820,11 @@ async function askFollowupQuestion(reportId, questionText, isModal = false, targ
         if (!res.ok) {
             const errData = await res.json().catch(() => ({}));
             if (errData.code === "API_KEYS_REQUIRED" || (errData.message && errData.message.includes("Cài đặt trước khi sử dụng"))) {
-                showToast("Vui lòng nhập đầy đủ API Key cá nhân trong Cài đặt!", "fa-solid fa-key");
+                const keyMessage = errData.message || errData.detail || API_KEYS_REQUIRED_MSG;
+                showToast(keyMessage, "fa-solid fa-key");
                 openSettings();
                 switchTab('tab-general', document.getElementById('tabBtnGeneral'));
-                aiMsg.textContent = API_KEYS_REQUIRED_MSG;
+                aiMsg.textContent = keyMessage;
                 return;
             }
             aiMsg.textContent = errData.message || errData.detail || "Không thể kết nối tới Trợ lý AI. Vui lòng thử lại sau.";
@@ -7940,7 +7944,10 @@ function navigateToHome() {
 }
 
 function openInstruction() { document.getElementById('instructionModal').style.display = 'flex'; }
-function closeInstruction() { document.getElementById('instructionModal').style.display = 'none'; }
+function closeInstruction() {
+    document.getElementById('instructionModal').style.display = 'none';
+    document.querySelectorAll('#instructionModal video').forEach(video => video.pause());
+}
 
 let guidedTourSteps = [];
 let activeGuidedTour = null;

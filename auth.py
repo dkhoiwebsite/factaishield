@@ -174,6 +174,11 @@ def clean_user_data(user: User, is_admin_session: bool = False) -> dict:
         "created_at": user.created_at or "",
         "has_custom_settings": bool(user.settings_json and user.settings_json != "{}"),
         "has_configured_keys": bool(dec_api),
+        "trial_uses_used": int(user.trial_uses_used or 0),
+        "trial_max_uses": config.TRIAL_MAX_USES,
+        "trial_remaining": max(
+            0, config.TRIAL_MAX_USES - int(user.trial_uses_used or 0)
+        ),
         "is_guest": False
     }
 
@@ -684,31 +689,61 @@ def get_current_admin_user(current_user: Optional[dict] = Depends(get_current_us
 # ==============================================================================
 
 def get_user_effective_settings(db: Session, user_id: Optional[str], mask: bool = False) -> dict:
+    def add_trial_metadata(settings: dict, user: Optional[User] = None) -> dict:
+        trial_uses_used = int(getattr(user, "trial_uses_used", 0) or 0) if user else 0
+        settings["has_user_openrouter_key"] = bool(
+            decrypt_secret(user.openrouter_api_key or "") if user else ""
+        )
+        settings["has_user_exa_key"] = bool(
+            decrypt_secret(user.exa_api_key or "") if user else ""
+        )
+        settings["trial_uses_used"] = trial_uses_used
+        settings["trial_max_uses"] = config.TRIAL_MAX_USES
+        settings["trial_remaining"] = max(
+            0, config.TRIAL_MAX_USES - trial_uses_used
+        )
+        settings["system_trial_available"] = bool(
+            config.OPENROUTER_API_KEY and config.EXA_API_KEY
+        )
+        return settings
+
     if not user_id:
         system_settings = config.get_system_default_config()
-        return mask_sensitive_settings(system_settings) if mask else system_settings
+        if mask:
+            system_settings["api_key"] = ""
+            system_settings["exa_api_key"] = ""
+        return add_trial_metadata(system_settings)
 
     user = get_user_by_id(db, user_id)
     if not user:
         system_settings = config.get_system_default_config()
-        return mask_sensitive_settings(system_settings) if mask else system_settings
+        if mask:
+            system_settings["api_key"] = ""
+            system_settings["exa_api_key"] = ""
+        return add_trial_metadata(system_settings)
 
     user_settings = user.get_settings()
     saved_model = str(user_settings.get("model") or "").strip()
     user_settings["model"] = config.resolve_model_id(saved_model)
     user_settings.pop("reasoning_enabled", None)
     user_settings.pop("temperature", None)
-    plain_api_key = decrypt_secret(user.openrouter_api_key or "")
-
+    user_openrouter_key = decrypt_secret(user.openrouter_api_key or "")
+    user_exa_key = decrypt_secret(user.exa_api_key or "")
     decrypted_settings = dict(user_settings)
-    if mask:
-        decrypted_settings["api_key"] = mask_api_key(plain_api_key)
-    else:
-        decrypted_settings["api_key"] = plain_api_key
-    plain_exa_api_key = decrypt_secret(user.exa_api_key or "") or config.EXA_API_KEY
-    decrypted_settings["exa_api_key"] = plain_exa_api_key
+    decrypted_settings["api_key"] = user_openrouter_key or config.OPENROUTER_API_KEY
+    decrypted_settings["exa_api_key"] = user_exa_key or config.EXA_API_KEY
 
     effective_settings = config.get_effective_config(decrypted_settings)
+    effective_settings["api_key"] = (
+        mask_api_key(user_openrouter_key)
+        if mask
+        else user_openrouter_key or config.OPENROUTER_API_KEY
+    )
+    effective_settings["exa_api_key"] = (
+        mask_api_key(user_exa_key)
+        if mask
+        else user_exa_key or config.EXA_API_KEY
+    )
     effective_settings["core_system_prompt"] = config.CORE_SYSTEM_PROMPT
     effective_settings["output_format_prompt"] = config.resolve_output_format_prompt(
         user_settings.get("output_format_prompt"),
@@ -717,7 +752,7 @@ def get_user_effective_settings(db: Session, user_id: Optional[str], mask: bool 
     effective_settings["system_prompt"] = config.build_full_system_prompt(
         effective_settings["output_format_prompt"]
     )
-    return mask_sensitive_settings(effective_settings) if mask else effective_settings
+    return add_trial_metadata(effective_settings, user)
 
 def migrate_user_api_keys_to_fernet(db: Session) -> None:
     try:
@@ -747,11 +782,78 @@ def validate_user_api_keys(db: Session, user_id: Optional[str]) -> Tuple[bool, s
     if not user_id:
         return False, "Yêu cầu đăng nhập để sử dụng tính năng kiểm duyệt.", {}
 
+    user = get_user_by_id(db, user_id)
+    if not user:
+        return False, "Không tìm thấy thông tin tài khoản.", {}
+
     settings = get_user_effective_settings(db, user_id, mask=False)
     api_key = (settings.get("api_key") or "").strip()
     if not api_key:
         return False, "Vui lòng cấu hình OpenRouter API Key trong Cài đặt.", {}
+    uses_shared_openrouter = not settings["has_user_openrouter_key"]
+    uses_shared_exa = not settings["has_user_exa_key"]
+    uses_shared_trial = uses_shared_openrouter or uses_shared_exa
+    if (
+        uses_shared_trial
+        and int(getattr(user, "trial_uses_used", 0) or 0) >= config.TRIAL_MAX_USES
+    ):
+        return False, get_trial_limit_message(), {}
+    settings["uses_shared_openrouter"] = uses_shared_openrouter
+    settings["uses_shared_exa"] = uses_shared_exa
+    settings["uses_shared_trial"] = uses_shared_trial
     return True, "", settings
+
+
+def get_trial_limit_message() -> str:
+    return (
+        f"Bạn đã hết {config.TRIAL_MAX_USES} lượt dùng thử miễn phí "
+        "(bao gồm cả tạo lại/regenerate báo cáo). Vui lòng mở Cấu hình hệ thống, "
+        "tab Mô Hình & Key và Exa Agent, để nhập OpenRouter API Key cùng Exa API Key "
+        "cá nhân. Nếu chưa biết cách lấy key, hãy xem video hướng dẫn trong mục "
+        "Hướng dẫn sử dụng."
+    )
+
+
+def consume_user_trial_use(db: Session, user_id: str) -> Tuple[bool, int]:
+    if not user_id or config.TRIAL_MAX_USES <= 0:
+        return False, 0
+    try:
+        result = db.execute(
+            update(User)
+            .where(
+                User.id == user_id,
+                User.trial_uses_used < config.TRIAL_MAX_USES,
+            )
+            .values(trial_uses_used=User.trial_uses_used + 1)
+        )
+        if result.rowcount != 1:
+            db.rollback()
+            return False, 0
+        db.commit()
+        uses_used = db.execute(
+            select(User.trial_uses_used).where(User.id == user_id)
+        ).scalar_one_or_none()
+        if uses_used is None:
+            return False, 0
+        return True, max(0, config.TRIAL_MAX_USES - int(uses_used))
+    except Exception:
+        db.rollback()
+        raise
+
+
+def refund_user_trial_use(db: Session, user_id: str) -> None:
+    if not user_id:
+        return
+    try:
+        db.execute(
+            update(User)
+            .where(User.id == user_id, User.trial_uses_used > 0)
+            .values(trial_uses_used=User.trial_uses_used - 1)
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
 
 def save_user_custom_settings(db: Session, user_id: str, new_settings: dict) -> Tuple[bool, str]:
     if not user_id:

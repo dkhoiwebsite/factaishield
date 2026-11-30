@@ -114,6 +114,11 @@ def init_db() -> None:
                         "ALTER TABLE users ADD COLUMN exa_api_key TEXT DEFAULT '' NOT NULL;"
                     )
                     print("[MIGRATION] Đã tự động thêm cột 'exa_api_key' vào bảng users.")
+                if "trial_uses_used" not in user_columns:
+                    conn.exec_driver_sql(
+                        "ALTER TABLE users ADD COLUMN trial_uses_used INTEGER DEFAULT 0 NOT NULL;"
+                    )
+                    print("[MIGRATION] Đã tự động thêm cột 'trial_uses_used' vào bảng users.")
                 if "is_admin" not in user_columns:
                     conn.exec_driver_sql("ALTER TABLE users ADD COLUMN is_admin BOOLEAN DEFAULT 0 NOT NULL;")
                     print("[MIGRATION] Đã tự động thêm cột 'is_admin' vào bảng users.")

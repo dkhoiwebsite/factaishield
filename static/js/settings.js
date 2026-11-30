@@ -16,6 +16,7 @@
         max_files: "cfgMaxFiles",
         max_url_words: "cfgMaxUrlWords"
     };
+    let latestConfigSettings = {};
     const markdownTags = new Set([
         "A", "BLOCKQUOTE", "BR", "CODE", "DEL", "EM", "H1", "H2", "H3",
         "H4", "H5", "H6", "HR", "LI", "OL", "P", "PRE", "S", "STRONG",
@@ -110,8 +111,33 @@
         if (heroModel) heroModel.textContent = modelName;
     }
 
+    function renderTrialKeyStatus(settings) {
+        const remaining = Number(settings.trial_remaining ?? 0);
+        const maximum = Number(settings.trial_max_uses ?? 2);
+        const personalKeyStatus = keyConfigured => {
+            if (keyConfigured) return "Đã cấu hình key cá nhân.";
+            if (settings.system_trial_available) {
+                return `Đang dùng key dùng thử mặc định · còn ${remaining}/${maximum} lượt.`;
+            }
+            return "Chưa cấu hình key cá nhân; key dùng thử mặc định hiện chưa khả dụng.";
+        };
+        const openRouterStatus = document.getElementById("cfgOpenRouterTrialStatus");
+        const exaStatus = document.getElementById("cfgExaTrialStatus");
+        if (openRouterStatus) {
+            openRouterStatus.textContent = personalKeyStatus(
+                Boolean(settings.has_user_openrouter_key)
+            );
+        }
+        if (exaStatus) {
+            exaStatus.textContent = personalKeyStatus(
+                Boolean(settings.has_user_exa_key)
+            );
+        }
+    }
+
     window.loadConfig = async function loadConfig() {
         const settings = await requestConfig("/api/config");
+        latestConfigSettings = settings;
         settings.model = settings.model || defaultModel;
         if (settings.exa_exclude_domains === undefined) {
             settings.exa_exclude_domains = defaultExaExcludeDomains;
@@ -136,6 +162,7 @@
         );
         setOutputFormatMode(false);
         syncModelLabels(settings.model);
+        renderTrialKeyStatus(settings);
         return settings;
     };
 
@@ -163,7 +190,7 @@
                 const field = getField(id);
                 settings[key] = field.type === "checkbox" ? field.checked : field.value;
             }
-            if (!settings.api_key.trim()) {
+            if (!settings.api_key.trim() && !latestConfigSettings.system_trial_available) {
                 throw new Error("Vui lòng cấu hình OpenRouter API Key trong Cài đặt.");
             }
             for (const key of ["max_prompt_words", "max_files", "max_url_words"]) {

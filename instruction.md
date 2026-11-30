@@ -21,12 +21,15 @@ Trong Settings, **Quy tắc lõi & chính sách xác minh** được hiển th�
 2. Trong tab **Mô Hình & Key**, nhập OpenRouter API Key và chọn model nếu cần.
 3. Bấm **Lưu Cấu Hình**. Lỗi credit/quota hoặc model không khả dụng cần được kiểm tra tại tài khoản OpenRouter.
 
+Xem [video hướng dẫn lấy OpenRouter API Key](/static/videos/huong-dan-lay-key-openrouter.mp4) ngay bên dưới tài liệu này.
+
 Model mặc định là `google/gemma-4-26b-a4b-it`. Có thể nhập model tương thích OpenRouter khác tại trường **Mô Hình Dự Toán** nếu cần.
 
 ### Exa Agent — xác minh nguồn
 
 1. Tạo khóa tại [Exa Dashboard → API Keys](https://dashboard.exa.ai/api-keys).
 2. Trong tab **Exa Agent**, nhập Exa API Key.
+Xem [video hướng dẫn lấy Exa API Key](/static/videos/huong-dan-lay-key-exa.mp4) ngay bên dưới tài liệu này.
 3. Cấu hình các trường khi cần:
 
 | Trường | Mô tả |

@@ -81,6 +81,81 @@ def _openai_image_content(data: bytes, mime_type: str) -> dict:
 _ai_concurrency_semaphore = asyncio.BoundedSemaphore(1)
 _last_ai_call_time: float = 0.0
 _ai_cooldown_lock = asyncio.Lock()
+_trial_queue_tickets: List[object] = []
+_trial_queue_lock = asyncio.Lock()
+
+
+async def _reserve_trial_queue_ticket() -> Optional[object]:
+    async with _trial_queue_lock:
+        if len(_trial_queue_tickets) >= config.TRIAL_QUEUE_MAX_SIZE:
+            return None
+        ticket = object()
+        _trial_queue_tickets.append(ticket)
+        return ticket
+
+
+async def _trial_queue_position(ticket: object) -> Optional[int]:
+    async with _trial_queue_lock:
+        try:
+            return _trial_queue_tickets.index(ticket) + 1
+        except ValueError:
+            return None
+
+
+async def _remove_trial_queue_ticket(ticket: Optional[object]) -> None:
+    if ticket is None:
+        return
+    async with _trial_queue_lock:
+        try:
+            _trial_queue_tickets.remove(ticket)
+        except ValueError:
+            pass
+
+
+async def _acquire_trial_ai_slot(ticket: object, request: Request) -> bool:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + config.TRIAL_QUEUE_TIMEOUT_SECONDS
+    while True:
+        remaining = deadline - loop.time()
+        if remaining <= 0 or await request.is_disconnected():
+            return False
+        position = await _trial_queue_position(ticket)
+        if position is None:
+            return False
+        if position == 1:
+            try:
+                acquired = await asyncio.wait_for(
+                    _acquire_ai_slot_with_retry(
+                        request.is_disconnected,
+                        wait_if_busy=True,
+                    ),
+                    timeout=remaining,
+                )
+            except asyncio.TimeoutError:
+                return False
+            if acquired:
+                try:
+                    await _remove_trial_queue_ticket(ticket)
+                except BaseException:
+                    _release_ai_slot_safely()
+                    raise
+            return acquired
+        await asyncio.sleep(min(0.5, remaining))
+
+
+async def _apply_trial_shared_key_cooldown() -> None:
+    global _last_ai_call_time
+
+    cooldown = max(
+        config.AI_CALL_COOLDOWN_SECONDS,
+        config.TRIAL_SHARED_KEY_COOLDOWN_SECONDS,
+    )
+    async with _ai_cooldown_lock:
+        elapsed = time.time() - _last_ai_call_time
+        wait_time = max(0.0, cooldown - elapsed)
+        if wait_time > 0:
+            await asyncio.sleep(wait_time)
+        _last_ai_call_time = time.time()
 
 
 def _is_retryable_ai_error(err: Exception) -> bool:
@@ -2007,6 +2082,8 @@ async def followup_endpoint(
             first_token_at = None
             sources_appendix = []
             try:
+                if user_cfg.get("uses_shared_trial"):
+                    await _apply_trial_shared_key_cooldown()
                 async for chunk in core.followup_ai_engine(
                     report_id=req.report_id,
                     question=req.question,
@@ -2521,6 +2598,25 @@ async def chat_endpoint(
 ):
     slot_acquired = False
     slot_transferred_to_stream = False
+    trial_use_consumed = False
+    trial_pipeline_started = False
+    trial_queue_ticket: Optional[object] = None
+    user_id: Optional[str] = None
+
+    async def refund_trial_use_if_pending() -> None:
+        nonlocal trial_use_consumed
+        if trial_use_consumed and not trial_pipeline_started:
+            if user_id is None:
+                raise RuntimeError("Cannot refund a trial use without an authenticated user.")
+            await anyio.to_thread.run_sync(
+                partial(
+                    _run_with_database,
+                    auth.refund_user_trial_use,
+                    user_id,
+                )
+            )
+            trial_use_consumed = False
+
     try:
         user = await anyio.to_thread.run_sync(
             _load_current_user_for_request, request
@@ -2548,6 +2644,34 @@ async def chat_endpoint(
                     "detail": key_err
                 }
             )
+        if user_cfg.get("uses_shared_trial"):
+            trial_use_consumed, _remaining_uses = await anyio.to_thread.run_sync(
+                partial(
+                    _run_with_database,
+                    auth.consume_user_trial_use,
+                    user_id,
+                )
+            )
+            if not trial_use_consumed:
+                message = auth.get_trial_limit_message()
+                return JSONResponse(
+                    status_code=400,
+                    content={
+                        "status": "error",
+                        "code": "API_KEYS_REQUIRED",
+                        "message": message,
+                        "detail": message,
+                    },
+                )
+            trial_queue_ticket = await _reserve_trial_queue_ticket()
+            if trial_queue_ticket is None:
+                raise HTTPException(
+                    status_code=429,
+                    detail=(
+                        "Hệ thống dùng thử đang có nhiều người xếp hàng, vui lòng thử lại "
+                        "sau ít phút hoặc nhập API Key cá nhân để chạy ngay."
+                    ),
+                )
         if benchmark_api_key.strip():
             if request.client is None or request.client.host not in {"127.0.0.1", "::1"}:
                 raise HTTPException(
@@ -2556,15 +2680,16 @@ async def chat_endpoint(
                 )
             user_cfg = {**user_cfg, "api_key": benchmark_api_key.strip()}
 
-        slot_acquired = await _acquire_ai_slot_with_retry(
-            request.is_disconnected,
-            wait_if_busy=False
-        )
-        if not slot_acquired:
-            raise HTTPException(
-                status_code=429,
-                detail="Một yêu cầu kiểm duyệt khác đang được xử lý. Hãy đợi yêu cầu đó hoàn tất trước khi gửi hoặc tạo lại bài khác."
+        if not trial_use_consumed:
+            slot_acquired = await _acquire_ai_slot_with_retry(
+                request.is_disconnected,
+                wait_if_busy=False
             )
+            if not slot_acquired:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Một yêu cầu kiểm duyệt khác đang được xử lý. Hãy đợi yêu cầu đó hoàn tất trước khi gửi hoặc tạo lại bài khác."
+                )
 
         max_prompt_words = user_cfg.get("max_prompt_words", 3500)
         max_files = user_cfg.get("max_files", 5)
@@ -2779,7 +2904,7 @@ async def chat_endpoint(
         await task_manager.register_task(final_report_id, user_id, clean_user_display)
 
         async def chat_stream_and_persist():
-            nonlocal slot_acquired
+            nonlocal slot_acquired, trial_pipeline_started
             response_started_at = time.perf_counter()
             first_token_at = None
             full_text_buffer = []
@@ -2789,6 +2914,69 @@ async def chat_endpoint(
 
             try:
                 await task_manager.start_task(final_report_id)
+                if trial_queue_ticket is not None:
+                    position = await _trial_queue_position(trial_queue_ticket) or 1
+                    yield (
+                        "---THINKING_START---\n"
+                        f"- Đang xếp hàng chờ lượt xử lý dùng thử (vị trí #{position})... "
+                        "Đừng đóng trang.\n"
+                    )
+                    acquisition_task = asyncio.create_task(
+                        _acquire_trial_ai_slot(trial_queue_ticket, request)
+                    )
+                    try:
+                        while not acquisition_task.done():
+                            try:
+                                await asyncio.wait_for(
+                                    asyncio.shield(acquisition_task),
+                                    timeout=15.0,
+                                )
+                            except asyncio.TimeoutError:
+                                position = await _trial_queue_position(
+                                    trial_queue_ticket
+                                )
+                                if position is None:
+                                    break
+                                yield (
+                                    f"- Đang xếp hàng chờ lượt xử lý dùng thử "
+                                    f"(vị trí #{position})... Đừng đóng trang.\n"
+                                )
+                        slot_acquired = await acquisition_task
+                    except asyncio.CancelledError:
+                        if acquisition_task.done():
+                            if not acquisition_task.cancelled():
+                                slot_acquired = acquisition_task.result()
+                        else:
+                            acquisition_task.cancel()
+                            await asyncio.gather(
+                                acquisition_task, return_exceptions=True
+                            )
+                        raise
+                    if not slot_acquired:
+                        disconnected = await request.is_disconnected()
+                        if disconnected:
+                            await task_manager.cancel_task(final_report_id)
+                            final_status = config.TASK_STATUS_CANCELLED
+                            message = "Yêu cầu dùng thử đã được hủy khi đang chờ."
+                        else:
+                            await task_manager.stop_task(final_report_id)
+                            final_status = config.TASK_STATUS_STOPPED
+                            message = (
+                                "Đã hết thời gian chờ hàng đợi dùng thử. "
+                                "Vui lòng thử lại sau hoặc nhập API Key cá nhân."
+                            )
+                        await _persist_chat_status_async(
+                            final_report_id, final_status, ""
+                        )
+                        await _remove_trial_queue_ticket(trial_queue_ticket)
+                        await refund_trial_use_if_pending()
+                        final_status_set = True
+                        yield f"\n\n> {message}\n"
+                        return
+                    yield "---THINKING_END---\n"
+                    await _apply_trial_shared_key_cooldown()
+
+                trial_pipeline_started = trial_use_consumed
                 ai_generator = core.ai_engine(
                     contents=context_data,
                     user_display_query=clean_user_display,
@@ -2881,6 +3069,7 @@ async def chat_endpoint(
                     await _persist_chat_status_async(
                         final_report_id, config.TASK_STATUS_CANCELLED, partial
                     )
+                await refund_trial_use_if_pending()
                 final_status_set = True
                 raise
 
@@ -2901,26 +3090,28 @@ async def chat_endpoint(
                 yield f"\n\n> ⚠️ **THÔNG BÁO TỪ FACTAI SHIELD:**\n> {friendly_err}\n"
 
             finally:
-                # [VẤN ĐỀ 4] LUÔN đảm bảo task được đánh dấu kết thúc nếu chưa
-                if not final_status_set:
-                    task_state = task_manager.get_task_status(final_report_id)
-                    partial = "".join(full_text_buffer)
-                    if task_state and task_state.get("status") == config.TASK_STATUS_STOPPED:
-                        await _persist_chat_status_async(
-                            final_report_id, config.TASK_STATUS_STOPPED, partial
-                        )
-                    else:
-                        await task_manager.cancel_task(final_report_id)
-                        await _persist_chat_status_async(
-                            final_report_id, config.TASK_STATUS_CANCELLED, partial
-                        )
                 try:
+                    # [VẤN ĐỀ 4] LUÔN đảm bảo task được đánh dấu kết thúc nếu chưa
+                    if not final_status_set:
+                        task_state = task_manager.get_task_status(final_report_id)
+                        partial = "".join(full_text_buffer)
+                        if task_state and task_state.get("status") == config.TASK_STATUS_STOPPED:
+                            await _persist_chat_status_async(
+                                final_report_id, config.TASK_STATUS_STOPPED, partial
+                            )
+                        else:
+                            await task_manager.cancel_task(final_report_id)
+                            await _persist_chat_status_async(
+                                final_report_id, config.TASK_STATUS_CANCELLED, partial
+                            )
                     if ai_generator is not None:
                         await ai_generator.aclose()
                 finally:
                     if slot_acquired:
                         _release_ai_slot_safely()
                         slot_acquired = False
+                    await _remove_trial_queue_ticket(trial_queue_ticket)
+                    await refund_trial_use_if_pending()
 
         stream_response = StreamingResponse(
             chat_stream_and_persist(),
@@ -2944,6 +3135,9 @@ async def chat_endpoint(
     finally:
         if slot_acquired and not slot_transferred_to_stream:
             _release_ai_slot_safely()
+        if not slot_transferred_to_stream:
+            await _remove_trial_queue_ticket(trial_queue_ticket)
+            await refund_trial_use_if_pending()
 
 # ==============================================================================
 # 18. STATIC FILES & HEALTH PING

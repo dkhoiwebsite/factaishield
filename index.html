@@ -1619,6 +1619,12 @@
         .tab-btn.active { background: var(--bg-card); color: var(--accent-cyan); box-shadow: 0 3px 10px rgba(0,0,0,0.12); }
         .tab-btn.admin-tab.active { color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.35); }
         .modal-body { padding: 22px; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; flex: 1; }
+        .instruction-video-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+        .instruction-video-card { min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-card); color: var(--text-primary); }
+        .instruction-video-card h4 { margin: 0 0 10px; font-size: 0.88rem; line-height: 1.4; }
+        .instruction-video-card video { display: block; width: 100%; aspect-ratio: 16 / 9; border-radius: 7px; background: #000; }
+        .instruction-video-fallback { margin: 8px 0 0; color: var(--text-secondary); font-size: 0.8rem; line-height: 1.5; }
+        @media (max-width: 640px) { .instruction-video-grid { grid-template-columns: 1fr; } }
         .tab-content { display: none; flex-direction: column; gap: 16px; }
         .tab-content.active { display: flex; }
         .form-group { display: flex; flex-direction: column; gap: 6px; position: relative; }
@@ -7252,6 +7258,7 @@
                         <i class="fa-solid fa-eye motion-icon" id="toggleApiIcon" onclick="toggleApiKeyVisibility('cfgOpenRouterApiKey', 'toggleApiIcon')"></i>
                     </div>
                     <small class="form-hint">Tạo key tại <a href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener noreferrer">OpenRouter → Settings → Keys</a>, sao chép và dán tại đây. Không chia sẻ key; tùy model, tài khoản có thể cần credit.</small>
+                    <small class="form-hint" id="cfgOpenRouterTrialStatus" aria-live="polite"></small>
                 </div>
                 <div class="form-group">
                     <details>
@@ -7286,6 +7293,7 @@
                         <i class="fa-solid fa-eye motion-icon" id="toggleExaApiIcon" onclick="toggleApiKeyVisibility('cfgExaApiKey', 'toggleExaApiIcon')"></i>
                     </div>
                     <small class="form-hint">Lấy API Key tại <a href="https://dashboard.exa.ai/api-keys" target="_blank" rel="noopener noreferrer">Exa Dashboard</a>; gói miễn phí có $10/tháng và không cần thẻ thanh toán.</small>
+                    <small class="form-hint" id="cfgExaTrialStatus" aria-live="polite"></small>
                 </div>
                 <div class="form-group">
                     <label for="cfgExaAgentEffort">EXA AGENT EFFORT</label>
@@ -7436,7 +7444,35 @@
             </h3>
             <i class="fa-solid fa-xmark motion-icon" onclick="closeInstruction()" style="cursor:pointer; font-size:1.15rem;" aria-label="Đóng hướng dẫn"></i>
         </div>
-        <div class="modal-body markdown-body" id="instructionMdContent" style="line-height: 1.6; font-size: 0.9rem;">Đang tải nội dung hướng dẫn...</div>
+        <div class="modal-body instruction-modal-body">
+            <div class="markdown-body" id="instructionMdContent" style="line-height: 1.6; font-size: 0.9rem;">Đang tải nội dung hướng dẫn...</div>
+            <div class="instruction-video-grid" aria-label="Video hướng dẫn lấy API key">
+                <section class="instruction-video-card">
+                    <h4>Video hướng dẫn lấy OpenRouter API Key</h4>
+                    <video controls preload="metadata" playsinline
+                           onerror="this.hidden=true; document.getElementById('openrouterVideoFallback').hidden=false;">
+                        <source src="/static/videos/huong-dan-lay-key-openrouter.mp4" type="video/mp4">
+                        Trình duyệt không hỗ trợ phát video.
+                    </video>
+                    <p class="instruction-video-fallback" id="openrouterVideoFallback" hidden>
+                        Video chưa được tải lên hoặc trình duyệt không hỗ trợ định dạng này. Bạn có thể tạo key tại
+                        <a href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener noreferrer">OpenRouter Settings → Keys</a>.
+                    </p>
+                </section>
+                <section class="instruction-video-card">
+                    <h4>Video hướng dẫn lấy Exa API Key</h4>
+                    <video controls preload="metadata" playsinline
+                           onerror="this.hidden=true; document.getElementById('exaVideoFallback').hidden=false;">
+                        <source src="/static/videos/huong-dan-lay-key-exa.mp4" type="video/mp4">
+                        Trình duyệt không hỗ trợ phát video.
+                    </video>
+                    <p class="instruction-video-fallback" id="exaVideoFallback" hidden>
+                        Video chưa được tải lên hoặc trình duyệt không hỗ trợ định dạng này. Bạn có thể tạo key tại
+                        <a href="https://dashboard.exa.ai/api-keys" target="_blank" rel="noopener noreferrer">Exa Dashboard → API Keys</a>.
+                    </p>
+                </section>
+            </div>
+        </div>
         <div class="modal-footer" style="justify-content:space-between; flex-wrap:wrap;">
             <button type="button" class="send-btn" onclick="startGuidedTour()">Bắt đầu hướng dẫn tương tác</button>
             <button type="button" class="send-btn" onclick="closeInstruction()">Đóng</button>
