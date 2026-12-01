@@ -5,9 +5,11 @@
 # ==============================================================================
 
 import os
+import time
 from typing import Generator
 from fastapi import Request
 from sqlalchemy import create_engine, Engine, inspect
+from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy.orm import sessionmaker, Session, DeclarativeBase
 from sqlalchemy.pool import NullPool
 
@@ -57,6 +59,56 @@ SessionLocal = sessionmaker(
     autocommit=False,
     autoflush=False
 )
+
+
+def is_transient_database_error(error: Exception) -> bool:
+    current = error
+    while current is not None:
+        if isinstance(current, DBAPIError) and current.connection_invalidated:
+            return True
+        if isinstance(current, (OperationalError, InterfaceError)):
+            original = getattr(current, "orig", current)
+            code = getattr(original, "sqlite_errorcode", None)
+            if code is not None and code & 0xFF in {5, 6}:
+                return True
+            message = str(original).casefold()
+            if any(
+                marker in message
+                for marker in (
+                    "database is locked",
+                    "database table is locked",
+                    "sqlite_busy",
+                    "sqlite_locked",
+                    "connection reset",
+                    "connection closed",
+                    "connection refused",
+                    "temporarily unavailable",
+                    "timed out",
+                    "timeout",
+                    "server closed the connection",
+                )
+            ):
+                return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def run_with_transient_retry(
+    operation,
+    *,
+    rollback=None,
+    max_attempts: int = 3,
+):
+    for attempt in range(max_attempts):
+        try:
+            return operation()
+        except Exception as error:
+            if attempt + 1 >= max_attempts or not is_transient_database_error(error):
+                raise
+            if rollback is not None:
+                rollback()
+            time.sleep(0.05 * (2 ** attempt))
+
 
 class Base(DeclarativeBase):
     pass

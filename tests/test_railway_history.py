@@ -1,9 +1,14 @@
+import asyncio
+import json
 import os
+import threading
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine, inspect, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -97,6 +102,26 @@ class HistoryApiTests(unittest.TestCase):
         ]
 
         self.assertEqual([response.status_code for response in responses], [200, 200, 200])
+
+    def test_history_endpoints_wait_for_pending_report_persistence(self):
+        user_wait = AsyncMock()
+        report_wait = AsyncMock()
+        with (
+            patch.object(main, "await_pending_report_persists_for_user", user_wait),
+            patch.object(main, "await_pending_report_persist", report_wait),
+        ):
+            responses = [
+                self.client.get("/api/history"),
+                self.client.get("/api/history/search", params={"keyword": "mẫu"}),
+                self.client.get(f"/api/history/{self.report_id}"),
+            ]
+
+        self.assertEqual([response.status_code for response in responses], [200, 200, 200])
+        self.assertEqual(user_wait.await_args_list, [
+            unittest.mock.call(self.user_id),
+            unittest.mock.call(self.user_id),
+        ])
+        report_wait.assert_awaited_once_with(self.report_id)
 
     def test_history_reads_skip_admin_database_lookup_for_rate_limiting(self):
         with patch.object(
@@ -200,6 +225,208 @@ class HistoryApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("session_token=session-token", response.headers["set-cookie"])
         self.assertIn("secure", response.headers["set-cookie"].casefold())
+
+
+class ScheduledReportPersistTests(unittest.IsolatedAsyncioTestCase):
+    async def test_scheduled_persist_saves_integrity_data_and_can_be_shared(self):
+        engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        models.Base.metadata.create_all(engine)
+        session_factory = sessionmaker(bind=engine, expire_on_commit=False)
+        report_id = "scheduled-persist-share-report"
+        user_id = "scheduled-persist-share-user"
+        source = {
+            "index": 1,
+            "title": "Nguồn kiểm chứng",
+            "url": "https://example.test/claim",
+            "uri": "https://example.test/claim",
+            "domain": "example.test",
+            "domain_class": "GENERAL_WEB",
+        }
+        report_text = (
+            "# Báo cáo kiểm duyệt\n"
+            "> - **Kết luận chung:** 🟢 [ĐÚNG]\n"
+            "> - **Thang điểm độ tin cậy:** ⭐ **8/10**\n\n"
+            "---\n**⏱️ TTFT:** 0.10 giây · "
+            "**Thời gian hoàn tất:** 0.20 giây\n\n"
+            "---SOURCES_JSON---\n[]"
+        )
+
+        def override_db():
+            with session_factory() as session:
+                yield session
+
+        main.app.dependency_overrides[database.get_db] = override_db
+        main.app.dependency_overrides[main.get_current_user_dependency] = (
+            lambda: {"id": user_id, "username": "share-user"}
+        )
+        client = TestClient(main.app)
+        try:
+            with session_factory() as session:
+                core.create_initial_fact_check(
+                    db=session,
+                    report_id=report_id,
+                    user_id=user_id,
+                    username="share-user",
+                    user_query="Tuyên bố cần kiểm chứng",
+                    raw_prompt="Tuyên bố cần kiểm chứng",
+                    urls=[],
+                    media_meta=[],
+                )
+
+            with patch.object(database, "SessionLocal", session_factory):
+                main._schedule_report_persist(
+                    report_id,
+                    config.TASK_STATUS_COMPLETED,
+                    report_text,
+                    sources=[source],
+                )
+                await main.await_pending_report_persist(report_id)
+                await asyncio.sleep(0)
+
+            self.assertNotIn(report_id, main._pending_report_persists)
+            with session_factory() as session:
+                report = session.get(models.AuditHistory, report_id)
+                self.assertEqual(report.ai_analysis.split("---SOURCES_JSON---", 1)[0].strip(),
+                                 report_text.split("---SOURCES_JSON---", 1)[0].strip())
+                self.assertEqual(
+                    json.loads(report.sources_verified),
+                    [source],
+                )
+                self.assertTrue(report.verification_hash)
+                self.assertEqual(
+                    report.verification_hash,
+                    core.generate_report_integrity_hash(
+                        report_id=report.id,
+                        created_at=report.created_at,
+                        ai_analysis=report.ai_analysis,
+                        sources_verified=[source],
+                    ),
+                )
+
+            history_response = client.get("/api/history")
+            self.assertEqual(history_response.status_code, 200, history_response.text)
+            self.assertIn(
+                report_id,
+                {item["id"] for item in history_response.json()},
+            )
+            response = client.post(
+                f"/api/history/{report_id}/share",
+                headers={"Origin": "http://testserver"},
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            with session_factory() as session:
+                post = session.execute(
+                    select(models.ForumPost).where(
+                        models.ForumPost.origin_report_id == report_id
+                    )
+                ).scalar_one()
+                self.assertEqual(post.ai_analysis, report.ai_analysis)
+                self.assertEqual(post.sources_verified, report.sources_verified)
+                self.assertEqual(post.verification_hash, report.verification_hash)
+        finally:
+            main.app.dependency_overrides.clear()
+            client.close()
+            engine.dispose()
+
+
+class CacheGenerationTests(unittest.TestCase):
+    def test_invalidation_during_history_query_blocks_stale_cache_write(self):
+        cache = core._BoundedTTLCache(max_size=10, ttl_seconds=20)
+        query_started = threading.Event()
+        allow_query_return = threading.Event()
+        stale_record = SimpleNamespace(
+            id="old-report",
+            user_id="cache-race-user",
+            username="cache-race",
+            created_at="2026-01-01 00:00:00",
+            status=config.TASK_STATUS_COMPLETED,
+            is_public=False,
+            is_shareable=True,
+            group_tag="FACT_CHECK",
+            verdict_label="ĐÚNG",
+            confidence_score=8.0,
+            query_input="old query",
+            user_prompt="old query",
+            session_title="",
+            source_url="[]",
+            url_titles="[]",
+            media_meta="[]",
+            report_summary="old",
+            sources_verified="[]",
+            verification_hash=None,
+        )
+
+        class StaleReadSession:
+            def execute(self, _statement):
+                query_started.set()
+                if not allow_query_return.wait(timeout=2):
+                    raise TimeoutError("Timed out waiting to release stale history read.")
+                return SimpleNamespace(all=lambda: [stale_record])
+
+        result = []
+        with (
+            patch.object(core, "_data_cache", cache),
+            patch.object(core, "_data_cache_scope", return_value=12345),
+        ):
+            reader = threading.Thread(
+                target=lambda: result.append(
+                    core.get_user_history(
+                        StaleReadSession(),
+                        "cache-race-user",
+                    )
+                )
+            )
+            reader.start()
+            self.assertTrue(query_started.wait(timeout=2))
+            core.invalidate_history_cache(
+                user_id="cache-race-user",
+                report_id="new-report",
+            )
+            allow_query_return.set()
+            reader.join(timeout=2)
+
+            self.assertFalse(reader.is_alive())
+            self.assertEqual(result[0][0]["id"], "old-report")
+            self.assertIsNone(cache.get(
+                ("history", 12345, "cache-race-user", 50, 0)
+            ))
+
+
+class DatabaseRetryTests(unittest.TestCase):
+    def test_transient_sqlite_lock_is_retried_but_nontransient_errors_are_not(self):
+        attempts = 0
+
+        def transient_operation():
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise OperationalError(
+                    "SELECT 1",
+                    {},
+                    RuntimeError("database is locked"),
+                )
+            return "committed read"
+
+        self.assertEqual(
+            database.run_with_transient_retry(transient_operation),
+            "committed read",
+        )
+        self.assertEqual(attempts, 2)
+
+        attempts = 0
+
+        def invalid_operation():
+            nonlocal attempts
+            attempts += 1
+            raise OperationalError("SELECT bad", {}, RuntimeError("syntax error"))
+
+        with self.assertRaises(OperationalError):
+            database.run_with_transient_retry(invalid_operation)
+        self.assertEqual(attempts, 1)
 
 
 class DatabaseMigrationTests(unittest.TestCase):

@@ -2,8 +2,11 @@ import asyncio
 import io
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -364,6 +367,284 @@ class FollowupSourceTests(unittest.IsolatedAsyncioTestCase):
             [{"index": 1, "url": "https://exa.example/source"}],
         )
         release_slot.assert_called_once()
+
+
+class ChatStreamPersistenceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_chat_places_timing_before_terminal_sources_json_and_persists_it(self):
+        engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        main.database.Base.metadata.create_all(engine)
+        session_factory = sessionmaker(bind=engine, expire_on_commit=False)
+        test_task_manager = main.AsyncTaskManager()
+        source = {
+            "index": 1,
+            "title": "Nguồn đối chiếu",
+            "url": "https://example.test/verified",
+            "uri": "https://example.test/verified",
+            "domain": "example.test",
+            "domain_class": "GENERAL_WEB",
+        }
+
+        async def fake_ai_engine(**kwargs):
+            kwargs["sources_collector"].append(source)
+            yield "# Báo cáo kiểm duyệt\n"
+            yield "> - **Kết luận chung:** 🟢 [ĐÚNG]\n"
+            yield "> - **Thang điểm độ tin cậy:** ⭐ **8/10**\n"
+            yield "\n\n---SOU"
+            yield "RCES_JSON---\n"
+            yield json.dumps([source], ensure_ascii=False)
+
+        request = main.Request({
+            "type": "http",
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/api/chat",
+            "raw_path": b"/api/chat",
+            "query_string": b"",
+            "headers": [],
+            "client": ("127.0.0.1", 1234),
+            "server": ("testserver", 80),
+        })
+        request.is_disconnected = AsyncMock(return_value=False)
+        original_run_with_database = main._run_with_database
+
+        def fake_database_operation(operation, *args, **kwargs):
+            if operation is auth.validate_user_api_keys:
+                return True, "", {
+                    "api_key": "test-key",
+                    "exa_api_key": "test-exa-key",
+                    "uses_shared_trial": False,
+                    "max_prompt_words": 3500,
+                    "max_files": 5,
+                    "max_url_words": 3500,
+                    "max_audio_words": 3500,
+                }
+            return original_run_with_database(operation, *args, **kwargs)
+
+        try:
+            with (
+                patch.object(main.database, "SessionLocal", session_factory),
+                patch.object(main, "task_manager", test_task_manager),
+                patch.object(
+                    main,
+                    "_load_current_user_for_request",
+                    return_value={"id": "chat-stream-user", "username": "chat-user"},
+                ),
+                patch.object(
+                    main,
+                    "_run_with_database",
+                    side_effect=fake_database_operation,
+                ),
+                patch.object(
+                    main,
+                    "_acquire_ai_slot_with_retry",
+                    new=AsyncMock(return_value=True),
+                ),
+                patch.object(main, "_release_ai_slot_safely"),
+                patch.object(main.core, "ai_engine", new=fake_ai_engine),
+            ):
+                response = await main.chat_endpoint(
+                    request,
+                    prompt="Tuyên bố cần kiểm chứng",
+                    urls="[]",
+                    url_titles="[]",
+                    report_id="",
+                    reused_media="[]",
+                    benchmark_api_key="",
+                    files=[],
+                )
+                chunks = [
+                    chunk async for chunk in response.body_iterator
+                ]
+                body = "".join(
+                    chunk.decode("utf-8") if isinstance(chunk, bytes) else str(chunk)
+                    for chunk in chunks
+                )
+                report_id = response.headers["X-Report-Id"]
+                await main.await_pending_report_persist(report_id)
+
+            source_marker = "---SOURCES_JSON---"
+            self.assertLess(body.index("⏱️ TTFT:"), body.index(source_marker))
+            self.assertEqual(
+                json.loads(body.rsplit(source_marker, 1)[1].strip()),
+                [source],
+            )
+            self.assertTrue(body.rstrip().endswith("]"))
+            task = test_task_manager.get_task_status(report_id)
+            self.assertEqual(task["progress_text"], body)
+
+            with session_factory() as session:
+                report = session.get(main.models.AuditHistory, report_id)
+                self.assertIn("Báo cáo kiểm duyệt", report.ai_analysis)
+                self.assertIn("⏱️ TTFT:", report.ai_analysis)
+                self.assertLess(
+                    report.ai_analysis.index("⏱️ TTFT:"),
+                    report.ai_analysis.index(source_marker),
+                )
+                self.assertEqual(
+                    json.loads(report.ai_analysis.rsplit(source_marker, 1)[1].strip())[0]["url"],
+                    source["url"],
+                )
+                self.assertEqual(json.loads(report.sources_verified), [source])
+                self.assertTrue(report.verification_hash)
+        finally:
+            engine.dispose()
+
+
+class FrontendReportRenderingTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for frontend parser tests.")
+    def test_multiple_split_thinking_blocks_sources_and_timing_render_safely(self):
+        source_path = Path(__file__).resolve().parents[1] / "client_src" / "app.bundle.js"
+        script = r"""
+const fs = require("node:fs");
+const vm = require("node:vm");
+const source = fs.readFileSync(process.argv.at(-1), "utf8");
+const context = {
+    URL,
+    NodeFilter: { SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2 },
+    escapeHtml(value) {
+        return String(value).replace(/[&<>"']/g, character => ({
+            "&": "&amp;", "<": "&lt;", ">": "&gt;",
+            '"': "&quot;", "'": "&#39;"
+        })[character]);
+    },
+    cleanCanonicalUrl(value) {
+        try { return new URL(value).href; } catch { return ""; }
+    },
+    marked: { parse: value => value }
+};
+context.document = {
+    createElement() {
+        let html = "";
+        return {
+            set innerHTML(value) { html = value; },
+            get innerHTML() { return html; }
+        };
+    }
+};
+vm.createContext(context);
+function loadFunction(name, endMarker) {
+    const start = source.indexOf(`function ${name}(`);
+    const end = source.indexOf(endMarker, start);
+    if (start < 0 || end < 0) throw new Error(`Could not locate ${name}`);
+    vm.runInContext(source.slice(start, end), context);
+}
+loadFunction("splitThinkingTrace", "function renderThinkingAccordion");
+loadFunction("splitSourcesJsonAppendix", "function splitResponseTiming");
+loadFunction("splitResponseTiming", "function stripSourcesAccordionMarkup");
+loadFunction("renderResponseTiming", "function renderSourcesJsonAccordion");
+loadFunction("renderSourcesJsonAccordion", "const SOURCE_APPENDIX_PATTERN");
+loadFunction("linkifyInlineSources", "function formatSearchSources");
+loadFunction("formatSearchSources", "function formatSearchSourcesBody");
+const actualLinkifyInlineSources = context.linkifyInlineSources;
+
+const chunks = [
+    "Mở đầu ", "---THINK", "ING_START---lập luận thứ nhất",
+    "---THINKING_END--- phần giữa ",
+    "---THINKING_START---lập luận thứ hai",
+    "---THINKING_END--- kết luận"
+];
+let streamed = "";
+for (const chunk of chunks) {
+    streamed += chunk;
+    const parsed = context.splitThinkingTrace(streamed);
+    if (parsed.report.includes("---THINKING_") ||
+        parsed.trace.includes("---THINKING_")) {
+        throw new Error("Thinking marker leaked during chunked parsing.");
+    }
+}
+const parsedThinking = context.splitThinkingTrace(streamed);
+if (!parsedThinking.trace.includes("lập luận thứ nhất") ||
+    !parsedThinking.trace.includes("lập luận thứ hai") ||
+    !parsedThinking.report.includes("kết luận") || parsedThinking.inProgress) {
+    throw new Error("Multiple thinking blocks were not combined correctly.");
+}
+const partial = context.splitThinkingTrace(
+    "Mở đầu---THINKING_START---đang suy nghĩ---THINKING_EN"
+);
+if (!partial.inProgress || partial.report.includes("---THINKING") ||
+    partial.trace.includes("---THINKING")) {
+    throw new Error("A split thinking end marker was exposed.");
+}
+
+context.stripSourcesAccordionMarkup = value => value;
+context.stripInlineSourceAppendix = value => value;
+context.formatSearchSourcesBody = value => value;
+context.keepSingleSourcesAccordion = value => value;
+context.renderThinkingAccordion = (trace, inProgress) =>
+    `<details class="thinking-accordion${inProgress ? " is-thinking" : ""}">` +
+    `<div class="thinking-content">${context.escapeHtml(trace)}</div></details>`;
+context.linkifyInlineSources = () => {};
+const sourceData = {
+    index: 1, title: "Nguồn kiểm chứng",
+    url: "https://example.test/claim", domain_class: "OFFICIAL_MEDIA"
+};
+const fullText = "Kết luận [Nguồn 1].\n\n---\n" +
+    "**⏱️ TTFT:** 0.10 giây · **Thời gian hoàn tất:** 0.20 giây\n\n" +
+    "---SOURCES_JSON---\n" + JSON.stringify([sourceData]);
+const html = context.formatSearchSources(
+    "---THINKING_START---lập luận A---THINKING_END---" +
+    "---THINKING_START---lập luận B---THINKING_END---" + fullText
+);
+for (const token of [
+    'class="thinking-accordion"', 'class="thinking-content"',
+    'class="sources-accordion"', 'class="sources-summary-title"',
+    'class="sources-card-list"', 'class="source-card-item"',
+    'class="source-domain-badge', 'class="response-timing"',
+    'href="https://example.test/claim"', "TTFT 0.10 giây",
+    "Hoàn tất 0.20 giây"
+]) {
+    if (!html.includes(token)) throw new Error(`Missing rendered output: ${token}`);
+}
+if (html.includes("---THINKING_START---") || html.includes("---THINKING_END---")) {
+    throw new Error("A thinking marker leaked into rendered HTML.");
+}
+
+const fragment = { children: [], appendChild(node) { this.children.push(node); } };
+let replacedWith = null;
+const textNode = {
+    nodeValue: "Nội dung có [Nguồn 1].",
+    parentElement: { closest: () => null },
+    replaceWith(node) { replacedWith = node; }
+};
+context.document.createTreeWalker = (_container, _whatToShow, filter) => {
+    let visited = false;
+    return {
+        nextNode() {
+            if (visited || filter.acceptNode(textNode) !== context.NodeFilter.FILTER_ACCEPT) {
+                return false;
+            }
+            visited = true;
+            this.currentNode = textNode;
+            return true;
+        }
+    };
+};
+context.document.createDocumentFragment = () => fragment;
+context.document.createTextNode = value => ({ textContent: value, nodeType: "text" });
+context.document.createElement = tag => ({
+    tagName: tag, children: [],
+    appendChild(node) { this.children.push(node); }
+});
+actualLinkifyInlineSources({}, [sourceData]);
+const link = replacedWith.children.find(node => node.tagName === "a");
+if (!link || link.href !== sourceData.url || link.target !== "_blank" ||
+    link.rel !== "noopener noreferrer") {
+    throw new Error("Inline source citation does not link to its verified source.");
+}
+"""
+        result = subprocess.run(
+            ["node", "-e", script, str(source_path)],
+            capture_output=True,
+            check=False,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class AvatarApiTests(unittest.IsolatedAsyncioTestCase):

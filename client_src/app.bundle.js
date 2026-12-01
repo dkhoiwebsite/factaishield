@@ -3115,42 +3115,75 @@ function splitThinkingTrace(markdownText) {
     const text = String(markdownText || '');
     const startMarker = '---THINKING_START---';
     const endMarker = '---THINKING_END---';
-    const startIndex = text.indexOf(startMarker);
+    const traces = [];
+    let report = '';
+    let trace = '';
+    let cursor = 0;
+    let thinking = false;
 
-    if (startIndex < 0) {
-        let safeText = text.replaceAll(endMarker, '');
-        for (let length = Math.min(startMarker.length - 1, safeText.length); length > 0; length--) {
-            if (startMarker.startsWith(safeText.slice(-length))) {
-                safeText = safeText.slice(0, -length);
-                break;
+    while (cursor < text.length) {
+        const startIndex = text.indexOf(startMarker, cursor);
+        const endIndex = text.indexOf(endMarker, cursor);
+
+        if (thinking) {
+            if (endIndex >= 0 && (startIndex < 0 || endIndex <= startIndex)) {
+                trace += text.slice(cursor, endIndex);
+                traces.push(trace);
+                trace = '';
+                cursor = endIndex + endMarker.length;
+                thinking = false;
+                continue;
             }
-        }
-        return { hasThinking: false, inProgress: false, trace: '', report: safeText };
-    }
-
-    const traceStart = startIndex + startMarker.length;
-    const endIndex = text.indexOf(endMarker, traceStart);
-    if (endIndex >= 0) {
-        return {
-            hasThinking: true,
-            inProgress: false,
-            trace: text.slice(traceStart, endIndex),
-            report: text.slice(0, startIndex) + text.slice(endIndex + endMarker.length)
-        };
-    }
-
-    let trace = text.slice(traceStart);
-    for (let length = Math.min(endMarker.length - 1, trace.length); length > 0; length--) {
-        if (endMarker.startsWith(trace.slice(-length))) {
-            trace = trace.slice(0, -length);
+            if (startIndex >= 0) {
+                trace += text.slice(cursor, startIndex);
+                cursor = startIndex + startMarker.length;
+                continue;
+            }
+            let safeEnd = text.length;
+            for (const marker of [startMarker, endMarker]) {
+                for (let length = Math.min(marker.length - 1, safeEnd - cursor); length > 0; length--) {
+                    if (marker.startsWith(text.slice(-length))) {
+                        safeEnd = Math.min(safeEnd, text.length - length);
+                        break;
+                    }
+                }
+            }
+            trace += text.slice(cursor, safeEnd);
+            cursor = text.length;
             break;
         }
+
+        if (endIndex >= 0 && (startIndex < 0 || endIndex < startIndex)) {
+            report += text.slice(cursor, endIndex);
+            cursor = endIndex + endMarker.length;
+            continue;
+        }
+        if (startIndex >= 0) {
+            report += text.slice(cursor, startIndex);
+            cursor = startIndex + startMarker.length;
+            thinking = true;
+            continue;
+        }
+
+        let safeEnd = text.length;
+        for (const marker of [startMarker, endMarker]) {
+            for (let length = Math.min(marker.length - 1, text.length - cursor); length > 0; length--) {
+                if (marker.startsWith(text.slice(-length))) {
+                    safeEnd = Math.min(safeEnd, text.length - length);
+                    break;
+                }
+            }
+        }
+        report += text.slice(cursor, safeEnd);
+        cursor = text.length;
     }
+
+    if (thinking) traces.push(trace);
     return {
-        hasThinking: true,
-        inProgress: true,
-        trace,
-        report: text.slice(0, startIndex)
+        hasThinking: traces.length > 0 || thinking,
+        inProgress: thinking,
+        trace: traces.join('\n\n'),
+        report
     };
 }
 
@@ -6805,6 +6838,8 @@ async function deleteForumCommentAction(commentId, postId, event) {
 async function fetchHistoryData(forceRefresh = false) {
     if (activeGuidedTour) return cachedHistoryData;
     const requestSequence = ++historyFetchSequence;
+    const searchQueryAtRequestStart =
+        document.getElementById('historySearchInput')?.value.trim() || "";
     if (!forceRefresh) {
         try {
             const cacheKey = getHistoryCacheKey();
@@ -6840,7 +6875,10 @@ async function fetchHistoryData(forceRefresh = false) {
         }
         const data = await res.json();
         if (!Array.isArray(data)) throw new Error("Dữ liệu lịch sử nhận được không đúng định dạng.");
-        if (requestSequence !== historyFetchSequence) return cachedHistoryData;
+        if (
+            requestSequence !== historyFetchSequence ||
+            (document.getElementById('historySearchInput')?.value.trim() || "") !== searchQueryAtRequestStart
+        ) return cachedHistoryData;
         const serverItems = data.filter(item => !isClientDeleted(deletedHistoryIds, item.id));
         for (const localItem of cachedHistoryData) {
             const id = String(localItem.id);
@@ -6861,6 +6899,10 @@ async function fetchHistoryData(forceRefresh = false) {
         performClientSearchHistory(document.getElementById('historySearchInput')?.value.trim() || "");
         return cachedHistoryData;
     } catch (error) {
+        if (
+            requestSequence !== historyFetchSequence ||
+            (document.getElementById('historySearchInput')?.value.trim() || "") !== searchQueryAtRequestStart
+        ) return cachedHistoryData;
         console.error('[HISTORY] Could not refresh history:', error);
         if (document.getElementById('historyModal')?.style.display === 'flex') {
             showToast(error.message || "Không thể tải lịch sử mới nhất.", "fa-solid fa-triangle-exclamation");

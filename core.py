@@ -91,6 +91,7 @@ class _BoundedTTLCache:
         self._max_size = max_size
         self._ttl_seconds = ttl_seconds
         self._items = OrderedDict()
+        self._generations = {}
         self._lock = threading.Lock()
 
     def get(self, key):
@@ -106,15 +107,29 @@ class _BoundedTTLCache:
             self._items.move_to_end(key)
             return copy.deepcopy(value)
 
-    def put(self, key, value):
+    def generation(self, namespace):
         with self._lock:
-            self._items[key] = (time.monotonic() + self._ttl_seconds, copy.deepcopy(value))
+            return self._generations.get(namespace, 0)
+
+    def put_if_current(self, key, value, generation):
+        with self._lock:
+            if self._generations.get(key[0], 0) != generation:
+                return False
+            self._items[key] = (
+                time.monotonic() + self._ttl_seconds,
+                copy.deepcopy(value),
+            )
             self._items.move_to_end(key)
             while len(self._items) > self._max_size:
                 self._items.popitem(last=False)
+            return True
 
-    def invalidate(self, predicate):
+    def invalidate(self, predicate, namespaces=()):
         with self._lock:
+            for namespace in namespaces:
+                self._generations[namespace] = (
+                    self._generations.get(namespace, 0) + 1
+                )
             for key in list(self._items):
                 if predicate(key):
                     self._items.pop(key, None)
@@ -146,18 +161,25 @@ def invalidate_history_cache(
             return report_id is None or key[-1] == report_id
         return user_id is None or key[2] == user_id
 
-    _data_cache.invalidate(should_remove)
+    _data_cache.invalidate(
+        should_remove,
+        namespaces={"history", "history_detail"},
+    )
 
 
 def invalidate_forum_cache() -> None:
-    _data_cache.invalidate(lambda key: bool(key) and key[0] == "forum")
+    _data_cache.invalidate(
+        lambda key: bool(key) and key[0] == "forum",
+        namespaces={"forum"},
+    )
 
 
 def invalidate_user_notifications_cache(user_id: Optional[str] = None) -> None:
     _data_cache.invalidate(
         lambda key: bool(key)
         and key[0] == "notifications"
-        and (user_id is None or key[2] == user_id)
+        and (user_id is None or key[2] == user_id),
+        namespaces={"notifications"},
     )
 
 # ==============================================================================
@@ -1402,7 +1424,7 @@ def create_initial_fact_check(
         db.add(new_audit)
 
     db.commit()
-    invalidate_history_cache(report_id=report_id)
+    invalidate_history_cache(user_id=user_id, report_id=report_id)
     return report_id
 
 def update_fact_check_final(
@@ -1614,6 +1636,9 @@ def get_user_history(db: Session, user_id: str, limit: int = 50, offset: int = 0
         cached = _data_cache.get(cache_key)
         if cached is not None:
             return cached
+    cache_generation = (
+        _data_cache.generation("history") if cache_key is not None else None
+    )
 
     stmt = (
         select(
@@ -1709,7 +1734,7 @@ def get_user_history(db: Session, user_id: str, limit: int = 50, offset: int = 0
         }
         results.append(result)
     if cache_key is not None:
-        _data_cache.put(cache_key, results)
+        _data_cache.put_if_current(cache_key, results, cache_generation)
     return results
 
 def search_user_history(db: Session, user_id: str, keyword: str) -> List[dict]:
@@ -1778,11 +1803,16 @@ def get_report_by_id(db: Session, report_id: str) -> Optional[dict]:
         cached = _data_cache.get(cache_key)
         if cached is not None:
             return cached
+    cache_generation = (
+        _data_cache.generation("history_detail")
+        if cache_key is not None
+        else None
+    )
     stmt = select(AuditHistory).where(AuditHistory.id == report_id)
     r = db.execute(stmt).scalar_one_or_none()
     result = r.to_dict() if r else None
     if cache_key is not None and result is not None:
-        _data_cache.put(cache_key, result)
+        _data_cache.put_if_current(cache_key, result, cache_generation)
     return result
 
 # ==============================================================================
@@ -1850,6 +1880,9 @@ def get_forum_posts(
         cached = _data_cache.get(cache_key)
         if cached is not None:
             return cached
+    cache_generation = (
+        _data_cache.generation("forum") if cache_key is not None else None
+    )
 
     if sort_by_reports:
         report_count_subq = (
@@ -1898,7 +1931,7 @@ def get_forum_posts(
             data["viewer_vote"] = viewer_votes.get(p.id)
             results.append(data)
     if cache_key is not None:
-        _data_cache.put(cache_key, results)
+        _data_cache.put_if_current(cache_key, results, cache_generation)
     return results
 
 def get_forum_post_by_id(db: Session, post_id: str) -> Optional[dict]:
@@ -2269,6 +2302,11 @@ def get_user_notifications(
         cached = _data_cache.get(cache_key)
         if cached is not None:
             return cached
+    cache_generation = (
+        _data_cache.generation("notifications")
+        if cache_key is not None
+        else None
+    )
 
     stmt = (
         select(UserNotification)
@@ -2325,7 +2363,7 @@ def get_user_notifications(
     items.sort(key=lambda item: item.get("created_at", ""), reverse=True)
     result = items[:limit] if limit is not None else items
     if cache_key is not None:
-        _data_cache.put(cache_key, result)
+        _data_cache.put_if_current(cache_key, result, cache_generation)
     return result
 
 

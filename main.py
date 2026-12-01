@@ -710,10 +710,22 @@ async def await_pending_report_persists_for_user(user_id: str) -> None:
         await asyncio.gather(*pending_tasks)
 
 
-def _schedule_report_persist(report_id: str, *args, **kwargs) -> None:
+def _schedule_report_persist(
+    report_id: str,
+    status_value: str,
+    response_text: str,
+    sources: Optional[list] = None,
+    error_message: str = "",
+) -> None:
     async def persist():
         try:
-            await _persist_chat_status_async(*args, **kwargs)
+            await _persist_chat_status_async(
+                report_id,
+                status_value,
+                response_text,
+                sources=sources,
+                error_message=error_message,
+            )
         except Exception:
             logger.exception(
                 "[CHAT STREAM] Background persistence failed for report %s",
@@ -724,14 +736,13 @@ def _schedule_report_persist(report_id: str, *args, **kwargs) -> None:
     pending = asyncio.create_task(persist(), name=f"persist-report-{report_id}")
     _pending_report_persists[report_id] = pending
 
-    def clear_successful_persist(task: asyncio.Task) -> None:
-        if task.cancelled():
-            return
-        error = task.exception()
-        if error is None and _pending_report_persists.get(report_id) is task:
+    def clear_finished_persist(task: asyncio.Task) -> None:
+        if not task.cancelled():
+            task.exception()
+        if _pending_report_persists.get(report_id) is task:
             _pending_report_persists.pop(report_id, None)
 
-    pending.add_done_callback(clear_successful_persist)
+    pending.add_done_callback(clear_finished_persist)
 
 
 async def _iterate_with_keepalive(async_iterable, interval_seconds: float = 15.0):
@@ -1675,7 +1686,19 @@ def get_history(
     try:
         if not user:
             raise HTTPException(status_code=401, detail="Vui lòng đăng nhập để xem lịch sử kiểm duyệt cá nhân.")
-        history_items = core.get_user_history(db, user["id"], limit=limit, offset=offset)
+        anyio.from_thread.run(
+            await_pending_report_persists_for_user,
+            user["id"],
+        )
+        history_items = database.run_with_transient_retry(
+            lambda: core.get_user_history(
+                db,
+                user["id"],
+                limit=limit,
+                offset=offset,
+            ),
+            rollback=db.rollback,
+        )
         return _history_json_response([
             _overlay_in_memory_task_state(item)
             for item in history_items
@@ -1698,7 +1721,14 @@ def search_history(
     try:
         if not user:
             raise HTTPException(status_code=401, detail="Vui lòng đăng nhập để tìm kiếm trong lịch sử.")
-        history_items = core.search_user_history(db, user["id"], keyword)
+        anyio.from_thread.run(
+            await_pending_report_persists_for_user,
+            user["id"],
+        )
+        history_items = database.run_with_transient_retry(
+            lambda: core.search_user_history(db, user["id"], keyword),
+            rollback=db.rollback,
+        )
         return _history_json_response([
             _overlay_in_memory_task_state(item)
             for item in history_items
@@ -1719,7 +1749,11 @@ def get_history_detail(
     db: Session = Depends(database.get_db)
 ):
     try:
-        rep = core.get_report_by_id(db, report_id)
+        anyio.from_thread.run(await_pending_report_persist, report_id)
+        rep = database.run_with_transient_retry(
+            lambda: core.get_report_by_id(db, report_id),
+            rollback=db.rollback,
+        )
         if not rep:
             raise HTTPException(status_code=404, detail="Bản ghi lịch sử kiểm duyệt không tồn tại.")
         rep = _overlay_in_memory_task_state(rep)
@@ -2706,25 +2740,28 @@ def _persist_chat_status(
     error_message: str = "",
 ) -> None:
     try:
-        with database.SessionLocal() as bg_session:
-            if status_value == config.TASK_STATUS_STOPPED:
-                core.mark_status_stopped(
-                    bg_session, report_id, partial_text=response_text
-                )
-            elif status_value == config.TASK_STATUS_CANCELLED:
-                core.mark_status_cancelled(
-                    bg_session, report_id, partial_text=response_text
-                )
-            else:
-                core.update_fact_check_final(
-                    db=bg_session,
-                    report_id=report_id,
-                    status=status_value,
-                    response_text=response_text,
-                    sources=sources or [],
-                    search_queries=[],
-                    error_message=error_message,
-                )
+        def persist_once():
+            with database.SessionLocal() as bg_session:
+                if status_value == config.TASK_STATUS_STOPPED:
+                    core.mark_status_stopped(
+                        bg_session, report_id, partial_text=response_text
+                    )
+                elif status_value == config.TASK_STATUS_CANCELLED:
+                    core.mark_status_cancelled(
+                        bg_session, report_id, partial_text=response_text
+                    )
+                else:
+                    core.update_fact_check_final(
+                        db=bg_session,
+                        report_id=report_id,
+                        status=status_value,
+                        response_text=response_text,
+                        sources=sources or [],
+                        search_queries=[],
+                        error_message=error_message,
+                    )
+
+        database.run_with_transient_retry(persist_once)
     except Exception:
         logger.exception(
             "[CHAT STREAM] Failed to persist report %s with status %s",
@@ -3070,6 +3107,8 @@ async def chat_endpoint(
             first_token_at = None
             full_text_buffer = []
             source_collector = []
+            sources_appendix = []
+            source_json_splitter = core.SourceJsonStreamSplitter()
             final_status_set = False
             ai_generator = None
 
@@ -3157,7 +3196,12 @@ async def chat_endpoint(
                         if thinking_open:
                             yield "\n"
                         continue
-                    if first_token_at is None and chunk:
+                    report_chunk, sources_chunk = source_json_splitter.feed(chunk)
+                    if sources_chunk:
+                        sources_appendix.append(sources_chunk)
+                    if not report_chunk:
+                        continue
+                    if first_token_at is None and report_chunk:
                         first_token_at = time.perf_counter()
                     # [VẤN ĐỀ 4] Kiểm tra xem task có bị đánh dấu cancel chưa
                     task_state = task_manager.get_task_status(final_report_id)
@@ -3165,13 +3209,19 @@ async def chat_endpoint(
                         # Người dùng đã dừng => Ngừng stream
                         break
 
-                    full_text_buffer.append(chunk)
-                    if "---THINKING_START---" in chunk:
+                    full_text_buffer.append(report_chunk)
+                    if "---THINKING_START---" in report_chunk:
                         thinking_open = True
-                    if "---THINKING_END---" in chunk:
+                    if "---THINKING_END---" in report_chunk:
                         thinking_open = False
-                    await task_manager.append_chunk(final_report_id, chunk)
-                    yield chunk
+                    await task_manager.append_chunk(final_report_id, report_chunk)
+                    yield report_chunk
+
+                report_tail = source_json_splitter.flush()
+                if report_tail:
+                    full_text_buffer.append(report_tail)
+                    await task_manager.append_chunk(final_report_id, report_tail)
+                    yield report_tail
 
                 # Kiểm tra trạng thái cuối
                 final_task_state = task_manager.get_task_status(final_report_id)
@@ -3213,6 +3263,11 @@ async def chat_endpoint(
                     await task_manager.append_chunk(final_report_id, timing_footer)
                     yield timing_footer
                     complete_response += timing_footer
+                    sources_text = "".join(sources_appendix)
+                    if sources_text:
+                        await task_manager.append_chunk(final_report_id, sources_text)
+                        yield sources_text
+                        complete_response += sources_text
 
                     # Hoàn tất thành công
                     await task_manager.complete_task(final_report_id, complete_response)
