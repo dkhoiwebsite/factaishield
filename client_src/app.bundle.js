@@ -1198,9 +1198,14 @@ async function refreshNotificationBadge() {
     if (!currentUser || activeGuidedTour) return;
     try {
         const response = await fetch(`${window.location.origin}/api/notifications`, {
-            headers: { 'ngrok-skip-browser-warning': 'true', 'Cache-Control': 'no-cache' }
+            headers: { 'ngrok-skip-browser-warning': 'true', 'Cache-Control': 'no-cache' },
+            credentials: 'include',
+            cache: 'no-store'
         });
         const data = await readInboxResponse(response);
+        if (!Array.isArray(data.items)) {
+            throw new Error('Dữ liệu hộp thư không chứa danh sách thông báo hợp lệ.');
+        }
         const badge = document.getElementById('topbarInboxBadge');
         if (badge) {
             const count = Number(data.unread_count) || 0;
@@ -1258,13 +1263,20 @@ async function loadInboxNotifications() {
         start_date: startDate,
         end_date: endDate
     });
+    const readStatus = document.getElementById('inboxReadStatus')?.value || '';
+    if (readStatus) params.set('is_read', readStatus);
     try {
         const response = await fetch(`${window.location.origin}/api/notifications?${params}`, {
-            headers: { 'ngrok-skip-browser-warning': 'true', 'Cache-Control': 'no-cache' }
+            headers: { 'ngrok-skip-browser-warning': 'true', 'Cache-Control': 'no-cache' },
+            credentials: 'include',
+            cache: 'no-store'
         });
         const data = await readInboxResponse(response);
         if (requestId !== inboxLoadSequence) return;
-        list.innerHTML = (data.items || []).map(item => `
+        if (!Array.isArray(data.items)) {
+            throw new Error('Dữ liệu hộp thư không chứa danh sách thông báo hợp lệ.');
+        }
+        list.innerHTML = data.items.map(item => `
             <div class="inbox-item-row">
                 <button type="button" class="inbox-item ${item.is_read ? '' : 'unread'}"
                         onclick="openNotificationItem('${escapeHtml(item.id)}','${escapeHtml(item.post_id || '')}','${escapeHtml(item.type)}', this)">
@@ -5707,7 +5719,9 @@ function renderCommentsItemsHTML(commentsList, postId = '') {
     }
     return commentsList.map(c => {
         const authorName = c.username || "Thành viên";
-        const isMyComment = currentUser && (c.user_id === currentUser.id || currentUser.is_admin);
+        const isMyComment = currentUser && (
+            String(c.user_id || '') === String(currentUser.id || '') || currentUser.is_admin
+        );
         let actionBtnHtml = '';
         if (isMyComment) {
             actionBtnHtml = `
@@ -5808,6 +5822,7 @@ async function voteReport(reportId, voteType, btnEl, event) {
         const response = await fetch(`${window.location.origin}/api/forum/${encodeURIComponent(reportId)}/vote`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' },
+            credentials: 'include',
             body: JSON.stringify({ vote_type: voteType })
         });
         const data = await response.json();
@@ -6506,6 +6521,7 @@ async function handleOpinionSubmit(postId, event) {
             const res = await fetch(`${window.location.origin}/api/forum/${encodeURIComponent(postId)}/comment-with-media`, {
                 method: 'POST',
                 headers: { 'ngrok-skip-browser-warning': 'true' },
+                credentials: 'include',
                 body: formData
             });
             if (res.ok) {
@@ -6757,6 +6773,7 @@ async function deleteForumCommentAction(commentId, postId, event) {
         const response = await fetch(`${window.location.origin}/api/forum/comments/${encodeURIComponent(commentId)}`, {
             method: 'DELETE',
             headers: { 'ngrok-skip-browser-warning': 'true' },
+            credentials: 'include',
             cache: 'no-store'
         });
         if (!response.ok) {

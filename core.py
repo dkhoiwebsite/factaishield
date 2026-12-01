@@ -20,6 +20,7 @@ import datetime
 import hashlib
 import ipaddress
 import socket
+import uuid
 from collections import Counter, OrderedDict
 from html.parser import HTMLParser
 from typing import List, Optional, Tuple, Set, Dict, Any, Callable
@@ -68,6 +69,18 @@ STOPWORDS_SET = {
 }
 
 _forum_share_lock = threading.Lock()
+
+
+def _forum_post_owner_id(db: Session, post: ForumPost) -> Optional[str]:
+    if post.user_id:
+        return post.user_id
+    if not post.origin_report_id:
+        return None
+    return db.execute(
+        select(AuditHistory.user_id).where(
+            AuditHistory.id == post.origin_report_id
+        )
+    ).scalar_one_or_none()
 _url_preview_cache: Dict[str, Tuple[float, str]] = {}
 _url_preview_cache_lock = threading.Lock()
 URL_PREVIEW_CACHE_TTL_SECONDS = 3600
@@ -2133,17 +2146,18 @@ def vote_forum_post(
             selected_vote = vote_type
             action = "selected"
 
-        if post.user_id and user_id != post.user_id and selected_vote and previous_type is None:
+        owner_id = _forum_post_owner_id(db, post)
+        if owner_id and user_id != owner_id and selected_vote and previous_type is None:
             voter = db.get(User, user_id) if user_id else None
             _create_user_notification(
-                db, post.user_id, "vote",
+                db, owner_id, "vote",
                 f"{'Thích' if vote_type == 'agree' else 'Không thích'} bài viết của bạn",
                 (voter.fullname or voter.username) if voter else "Một thành viên", post.id
             )
         db.commit()
         invalidate_forum_cache()
-        if post.user_id:
-            invalidate_user_notifications_cache(post.user_id)
+        if owner_id:
+            invalidate_user_notifications_cache(owner_id)
 
     return {
         "status": "success",
@@ -2185,15 +2199,16 @@ def add_forum_comment(
         created_at=now_str
     )
     db.add(new_comment)
-    if post.user_id and user_id != post.user_id:
+    owner_id = _forum_post_owner_id(db, post)
+    if owner_id and user_id != owner_id:
         _create_user_notification(
-            db, post.user_id, "comment",
+            db, owner_id, "comment",
             "Có bình luận mới trong bài viết của bạn", username or "Một thành viên", post.id
         )
     db.commit()
     invalidate_forum_cache()
-    if post.user_id:
-        invalidate_user_notifications_cache(post.user_id)
+    if owner_id:
+        invalidate_user_notifications_cache(owner_id)
     db.refresh(post)
 
     return {
@@ -2213,7 +2228,7 @@ def _create_user_notification(
     post_id: Optional[str] = None
 ) -> None:
     db.add(UserNotification(
-        id=f"ntf_{int(datetime.datetime.now().timestamp() * 1000)}_{random.randint(100, 999)}",
+        id=f"ntf_{uuid.uuid4().hex}",
         user_id=user_id,
         notification_type=notification_type,
         message=message,
@@ -2231,7 +2246,8 @@ def get_user_notifications(
     limit: Optional[int] = None,
     keyword: str = "",
     start_date: str = "",
-    end_date: str = ""
+    end_date: str = "",
+    is_read: Optional[bool] = None,
 ) -> list:
     cache_scope = _data_cache_scope(db)
     cache_key = (
@@ -2244,6 +2260,7 @@ def get_user_notifications(
             keyword,
             start_date,
             end_date,
+            is_read,
         )
         if cache_scope is not None
         else None
@@ -2262,6 +2279,8 @@ def get_user_notifications(
         stmt = stmt.where(UserNotification.created_at >= f"{start_date} 00:00:00")
     if end_date:
         stmt = stmt.where(UserNotification.created_at <= f"{end_date} 23:59:59")
+    if is_read is not None:
+        stmt = stmt.where(UserNotification.is_read.is_(is_read))
     if limit is not None:
         stmt = stmt.limit(limit)
 
@@ -2300,12 +2319,42 @@ def get_user_notifications(
         items = [item for item in items if item.get("created_at", "")[:10] >= start_date]
     if end_date:
         items = [item for item in items if item.get("created_at", "")[:10] <= end_date]
+    if is_read is not None:
+        items = [item for item in items if item["is_read"] == is_read]
 
     items.sort(key=lambda item: item.get("created_at", ""), reverse=True)
     result = items[:limit] if limit is not None else items
     if cache_key is not None:
         _data_cache.put(cache_key, result)
     return result
+
+
+def delete_forum_comment(
+    db: Session,
+    comment_id: str,
+    comment: Optional[ForumComment] = None,
+) -> Optional[dict]:
+    if comment is None:
+        comment = db.execute(
+            select(ForumComment).where(ForumComment.id == comment_id)
+        ).scalar_one_or_none()
+    if not comment:
+        return None
+
+    post_id = comment.post_id
+    db.delete(comment)
+    db.flush()
+    total_comments = db.execute(
+        select(func.count(ForumComment.id)).where(ForumComment.post_id == post_id)
+    ).scalar_one()
+    db.commit()
+    invalidate_forum_cache()
+    return {
+        "status": "success",
+        "comment_id": comment_id,
+        "post_id": post_id,
+        "total_comments": total_comments,
+    }
 
 
 def delete_user_notification(db: Session, notification_id: str, user_id: str) -> bool:

@@ -1197,6 +1197,7 @@ def get_notifications(
     keyword: str = "",
     start_date: str = "",
     end_date: str = "",
+    is_read: Optional[bool] = None,
     user: Optional[dict] = Depends(get_current_user_dependency),
     db: Session = Depends(database.get_db)
 ):
@@ -1217,7 +1218,8 @@ def get_notifications(
         is_admin=bool(user.get("is_admin")),
         keyword=keyword.strip(),
         start_date=start_date,
-        end_date=end_date
+        end_date=end_date,
+        is_read=is_read,
     )
     return {
         "items": items,
@@ -2079,6 +2081,37 @@ async def comment_forum_with_media_endpoint(
         raise
     except Exception as e:
         return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+
+
+@app.delete("/api/forum/comments/{comment_id}")
+def delete_forum_comment_endpoint(
+    comment_id: str,
+    user: Optional[dict] = Depends(get_current_user_dependency),
+    db: Session = Depends(database.get_db),
+):
+    if not user:
+        raise HTTPException(
+            status_code=401,
+            detail="Vui lòng đăng nhập để xóa bình luận.",
+        )
+
+    comment = db.get(models.ForumComment, comment_id)
+    if not comment:
+        raise HTTPException(status_code=404, detail="Bình luận không tồn tại.")
+    if (
+        str(comment.user_id or "") != str(user.get("id") or "")
+        and not user.get("is_admin")
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Bạn không có quyền xóa bình luận này.",
+        )
+
+    result = core.delete_forum_comment(db, comment_id, comment=comment)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Bình luận không tồn tại.")
+    return result
+
 
 @app.post("/api/forum/{post_id}/unshare")
 def unshare_forum_endpoint(

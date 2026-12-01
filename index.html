@@ -2596,7 +2596,8 @@
         .inbox-item-content small { color: var(--text-secondary); }
         .inbox-empty { padding: 28px; text-align: center; color: var(--text-secondary); }
         .inbox-controls { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-card); }
-        .inbox-controls input { min-width: 0; width: 100%; padding: 9px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--text-primary); background: var(--bg-main); font: inherit; font-size: 0.82rem; }
+        .inbox-controls input,
+        .inbox-controls select { min-width: 0; width: 100%; padding: 9px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--text-primary); background: var(--bg-main); font: inherit; font-size: 0.82rem; }
         .inbox-date-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
         .inbox-date-field { display: grid; gap: 5px; min-width: 0; }
         .inbox-date-field label { color: var(--text-secondary); font-size: 0.74rem; font-weight: 700; }
@@ -6994,6 +6995,11 @@
         <div class="modal-body" style="gap:8px; max-height:72dvh; overflow-y:auto;">
             <div class="inbox-controls">
                 <input type="search" id="inboxKeyword" placeholder="Tìm trong nội dung hoặc người gửi..." oninput="searchInboxNotifications()" aria-label="Tìm thông báo">
+                <select id="inboxReadStatus" onchange="searchInboxNotifications()" aria-label="Lọc trạng thái thông báo">
+                    <option value="">Tất cả trạng thái</option>
+                    <option value="false">Chưa đọc</option>
+                    <option value="true">Đã đọc</option>
+                </select>
                 <div class="inbox-date-filters">
                     <div class="inbox-date-field">
                         <label for="inboxStartDate">Ngày nhận từ</label>
