@@ -164,6 +164,7 @@ def delete_violating_comment_endpoint(
 
     db.delete(comment)
     db.commit()
+    core.invalidate_forum_cache()
     return {"status": "success", "message": "Đã xóa bình luận vi phạm thành công!"}
 
 # ==============================================================================

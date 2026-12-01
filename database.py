@@ -65,7 +65,10 @@ def get_db(request: Request) -> Generator[Session, None, None]:
     session = SessionLocal()
     try:
         yield session
-        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        if (
+            request.method not in {"GET", "HEAD", "OPTIONS"}
+            and (session.new or session.dirty or session.deleted)
+        ):
             session.commit()
     except BaseException:
         session.rollback()
@@ -207,6 +210,28 @@ def init_db() -> None:
                         "ALTER TABLE forum_comments ADD COLUMN attachment_url_or_base64 TEXT DEFAULT '[]' NOT NULL;"
                     )
                     print("[MIGRATION] Đã tự động thêm cột 'attachment_url_or_base64' vào bảng forum_comments.")
+
+        with engine.begin() as conn:
+            if "audit_histories" in existing_tables:
+                conn.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS idx_audit_user_status_created "
+                    "ON audit_histories (user_id, status, created_at);"
+                )
+            if "forum_reports" in existing_tables:
+                conn.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS idx_forum_reports_post_status "
+                    "ON forum_reports (post_id, status);"
+                )
+            if "user_notifications" in existing_tables:
+                conn.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS idx_user_notifications_user_created "
+                    "ON user_notifications (user_id, created_at);"
+                )
+            if "forum_comments" in existing_tables:
+                conn.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS idx_forum_comments_post_created "
+                    "ON forum_comments (post_id, created_at);"
+                )
 
         if "forum_votes" in existing_tables:
             with engine.begin() as conn:

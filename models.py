@@ -182,6 +182,7 @@ class AuditHistory(Base):
 
     __table_args__ = (
         Index("idx_audit_user_created", "user_id", "created_at"),
+        Index("idx_audit_user_status_created", "user_id", "status", "created_at"),
         Index("idx_audit_verification_hash", "verification_hash"),
     )
 
@@ -310,7 +311,7 @@ class ForumPost(Base):
         back_populates="post",
         cascade="all, delete-orphan",
         order_by="ForumReport.created_at.desc()",
-        lazy="selectin"
+        lazy="select"
     )
 
     __table_args__ = (
@@ -357,7 +358,10 @@ class ForumPost(Base):
                 })
 
         comments_data = [c.to_dict() for c in (self.comments or [])]
-        active_reports = [r for r in (self.reports or []) if r.status == "PENDING"]
+        report_count = getattr(self, "_reports_count", None)
+        if report_count is None:
+            loaded_reports = self.__dict__.get("reports", [])
+            report_count = sum(1 for report in loaded_reports if report.status == "PENDING")
 
         return {
             "id": self.id,
@@ -395,7 +399,7 @@ class ForumPost(Base):
             "agree_count": self.agree_count,
             "disagree_count": self.disagree_count,
             "comments": comments_data,
-            "reports_count": len(active_reports)
+            "reports_count": report_count
         }
 
     def _get_badge_icon(self) -> str:
@@ -420,6 +424,10 @@ class ForumComment(Base):
     created_at: Mapped[str] = mapped_column(String(32), nullable=False)
 
     post: Mapped["ForumPost"] = relationship("ForumPost", back_populates="comments")
+
+    __table_args__ = (
+        Index("idx_forum_comments_post_created", "post_id", "created_at"),
+    )
 
     def to_dict(self) -> dict:
         try:
@@ -464,6 +472,10 @@ class UserNotification(Base):
     is_read: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[str] = mapped_column(String(32), nullable=False)
 
+    __table_args__ = (
+        Index("idx_user_notifications_user_created", "user_id", "created_at"),
+    )
+
 
 class ForumReport(Base):
     __tablename__ = "forum_reports"
@@ -478,6 +490,10 @@ class ForumReport(Base):
     created_at: Mapped[str] = mapped_column(String(32), nullable=False)
 
     post: Mapped["ForumPost"] = relationship("ForumPost", back_populates="reports")
+
+    __table_args__ = (
+        Index("idx_forum_reports_post_status", "post_id", "status"),
+    )
 
     def to_dict(self) -> dict:
         return {

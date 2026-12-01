@@ -10,6 +10,7 @@ import re
 import math
 import json
 import time
+import copy
 import asyncio
 import random
 import difflib
@@ -19,7 +20,7 @@ import datetime
 import hashlib
 import ipaddress
 import socket
-from collections import Counter
+from collections import Counter, OrderedDict
 from html.parser import HTMLParser
 from typing import List, Optional, Tuple, Set, Dict, Any, Callable
 from urllib.parse import unquote, urlparse
@@ -40,6 +41,7 @@ from sqlalchemy.orm import Session
 
 import config
 import auth
+import database
 import exa_search
 from models import (
     AuditHistory,
@@ -69,6 +71,81 @@ _forum_share_lock = threading.Lock()
 _url_preview_cache: Dict[str, Tuple[float, str]] = {}
 _url_preview_cache_lock = threading.Lock()
 URL_PREVIEW_CACHE_TTL_SECONDS = 3600
+
+
+class _BoundedTTLCache:
+    def __init__(self, max_size: int, ttl_seconds: float):
+        self._max_size = max_size
+        self._ttl_seconds = ttl_seconds
+        self._items = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key):
+        now = time.monotonic()
+        with self._lock:
+            entry = self._items.get(key)
+            if entry is None:
+                return None
+            expires_at, value = entry
+            if expires_at <= now:
+                self._items.pop(key, None)
+                return None
+            self._items.move_to_end(key)
+            return copy.deepcopy(value)
+
+    def put(self, key, value):
+        with self._lock:
+            self._items[key] = (time.monotonic() + self._ttl_seconds, copy.deepcopy(value))
+            self._items.move_to_end(key)
+            while len(self._items) > self._max_size:
+                self._items.popitem(last=False)
+
+    def invalidate(self, predicate):
+        with self._lock:
+            for key in list(self._items):
+                if predicate(key):
+                    self._items.pop(key, None)
+
+
+_ORIGINAL_SESSION_LOCAL = database.SessionLocal
+_data_cache = _BoundedTTLCache(max_size=256, ttl_seconds=20)
+
+
+def _data_cache_scope(db: Session) -> Optional[int]:
+    try:
+        if database.SessionLocal is not _ORIGINAL_SESSION_LOCAL:
+            return None
+        if db.get_bind() is not database.engine:
+            return None
+    except (AttributeError, TypeError):
+        return None
+    return id(database.engine)
+
+
+def invalidate_history_cache(
+    user_id: Optional[str] = None,
+    report_id: Optional[str] = None,
+) -> None:
+    def should_remove(key):
+        if not key or key[0] not in {"history", "history_detail"}:
+            return False
+        if key[0] == "history_detail":
+            return report_id is None or key[-1] == report_id
+        return user_id is None or key[2] == user_id
+
+    _data_cache.invalidate(should_remove)
+
+
+def invalidate_forum_cache() -> None:
+    _data_cache.invalidate(lambda key: bool(key) and key[0] == "forum")
+
+
+def invalidate_user_notifications_cache(user_id: Optional[str] = None) -> None:
+    _data_cache.invalidate(
+        lambda key: bool(key)
+        and key[0] == "notifications"
+        and (user_id is None or key[2] == user_id)
+    )
 
 # ==============================================================================
 # 1. HÀM XỬ LÝ DẤU TIẾNG VIỆT, TRÍCH XUẤT ĐIỂM & BÓC TÁCH 4 NHÃN KẾT LUẬN CHUẨN
@@ -1312,6 +1389,7 @@ def create_initial_fact_check(
         db.add(new_audit)
 
     db.commit()
+    invalidate_history_cache(report_id=report_id)
     return report_id
 
 def update_fact_check_final(
@@ -1328,6 +1406,7 @@ def update_fact_check_final(
     if not record:
         return
 
+    owner_id = record.user_id
     record.status = status
     if status == config.TASK_STATUS_COMPLETED:
         response_text = normalize_report_scores(response_text)
@@ -1425,6 +1504,7 @@ def update_fact_check_final(
         record.verification_hash = None
 
     db.commit()
+    invalidate_history_cache(user_id=owner_id, report_id=report_id)
 
 
 def update_fact_check_session_title(
@@ -1443,6 +1523,7 @@ def update_fact_check_session_title(
     if title:
         record.session_title = title[:240]
         db.commit()
+        invalidate_history_cache(user_id=record.user_id, report_id=report_id)
 
 
 def update_fact_check_url_titles(
@@ -1465,6 +1546,7 @@ def update_fact_check_url_titles(
     ]
     record.url_titles = json.dumps(clean_titles, ensure_ascii=False)
     db.commit()
+    invalidate_history_cache(user_id=record.user_id, report_id=report_id)
 
 def mark_status_processing(db: Session, report_id: str) -> None:
     """
@@ -1476,6 +1558,7 @@ def mark_status_processing(db: Session, report_id: str) -> None:
     if record:
         record.status = config.TASK_STATUS_PROCESSING
         db.commit()
+        invalidate_history_cache(user_id=record.user_id, report_id=report_id)
 
 def mark_status_stopped(db: Session, report_id: str, partial_text: str = "") -> None:
     """
@@ -1508,15 +1591,113 @@ def mark_status_cancelled(db: Session, report_id: str, partial_text: str = "") -
 def get_user_history(db: Session, user_id: str, limit: int = 50, offset: int = 0) -> List[dict]:
     if not user_id:
         return []
+    cache_scope = _data_cache_scope(db)
+    cache_key = (
+        ("history", cache_scope, user_id, limit, offset)
+        if cache_scope is not None
+        else None
+    )
+    if cache_key is not None:
+        cached = _data_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
     stmt = (
-        select(AuditHistory)
+        select(
+            AuditHistory.id,
+            AuditHistory.user_id,
+            AuditHistory.username,
+            AuditHistory.created_at,
+            AuditHistory.status,
+            AuditHistory.is_public,
+            AuditHistory.is_shareable,
+            AuditHistory.group_tag,
+            AuditHistory.verdict_label,
+            AuditHistory.confidence_score,
+            AuditHistory.query_input,
+            AuditHistory.user_prompt,
+            AuditHistory.session_title,
+            AuditHistory.source_url,
+            AuditHistory.url_titles,
+            AuditHistory.media_meta,
+            AuditHistory.report_summary,
+            AuditHistory.sources_verified,
+            AuditHistory.verification_hash,
+        )
         .where(AuditHistory.user_id == user_id)
         .order_by(desc(AuditHistory.created_at))
         .limit(limit)
         .offset(offset)
     )
-    records = db.execute(stmt).scalars().all()
-    return [r.to_dict() for r in records]
+    records = db.execute(stmt).all()
+
+    def parse_list(value):
+        try:
+            parsed = json.loads(value) if value else []
+            return parsed if isinstance(parsed, list) else []
+        except (TypeError, json.JSONDecodeError):
+            return []
+
+    badge_icons = {
+        "ĐÚNG": "🟢",
+        "SAI": "🔴",
+        "ĐÚNG MỘT PHẦN": "🔵",
+        "CHƯA THỂ XÁC ĐỊNH": "🟡",
+        "BÀI ĐĂNG CỘNG ĐỒNG": "💬",
+    }
+    results = []
+    for record in records:
+        verdict = normalize_verdict_label(record.verdict_label)
+        score = record.confidence_score
+        score_value = int(score) if score is not None and float(score).is_integer() else score
+        sources = []
+        for source in parse_list(record.sources_verified):
+            if isinstance(source, dict):
+                sources.append({
+                    "index": source.get("index", 1),
+                    "title": source.get("title", ""),
+                    "uri": source.get("uri", source.get("url", "")),
+                    "url": source.get("url", source.get("uri", "")),
+                    "domain": source.get("domain", ""),
+                    "domain_class": source.get("domain_class", "GENERAL_WEB"),
+                })
+        query = record.query_input or record.user_prompt
+        result = {
+            "id": record.id,
+            "user_id": record.user_id,
+            "username": record.username,
+            "timestamp": record.created_at,
+            "created_at": record.created_at,
+            "status": record.status,
+            "is_public": record.is_public,
+            "is_shareable": record.is_shareable,
+            "group": record.group_tag,
+            "verdict_label": verdict,
+            "query": query,
+            "query_input": query,
+            "session_title": record.session_title or "",
+            "raw_prompt": record.user_prompt,
+            "urls": parse_list(record.source_url),
+            "url_titles": parse_list(record.url_titles),
+            "media": parse_list(record.media_meta),
+            "scraped_content": "",
+            "google_search_queries": [],
+            "sources_verified": sources,
+            "report_summary": record.report_summary,
+            "full_report": "",
+            "ai_analysis": "",
+            "verification_hash": record.verification_hash,
+            "verdict_meta": {
+                "verdict": verdict,
+                "badge": badge_icons[verdict],
+                "score": score_value,
+                "display_score": f"{score}/10" if score is not None else "Chưa chấm điểm",
+            },
+        }
+        results.append(result)
+    if cache_key is not None:
+        _data_cache.put(cache_key, results)
+    return results
 
 def search_user_history(db: Session, user_id: str, keyword: str) -> List[dict]:
     all_records = get_user_history(db, user_id, limit=200, offset=0)
@@ -1561,6 +1742,7 @@ def delete_user_history_item(db: Session, report_id: str, user_id: str) -> bool:
     stmt = delete(AuditHistory).where(AuditHistory.id == report_id, AuditHistory.user_id == user_id)
     res = db.execute(stmt)
     db.commit()
+    invalidate_history_cache(user_id=user_id, report_id=report_id)
     return res.rowcount > 0
 
 def clear_user_all_history(db: Session, user_id: str) -> bool:
@@ -1569,12 +1751,26 @@ def clear_user_all_history(db: Session, user_id: str) -> bool:
     stmt = delete(AuditHistory).where(AuditHistory.user_id == user_id)
     db.execute(stmt)
     db.commit()
+    invalidate_history_cache(user_id=user_id)
     return True
 
 def get_report_by_id(db: Session, report_id: str) -> Optional[dict]:
+    cache_scope = _data_cache_scope(db)
+    cache_key = (
+        ("history_detail", cache_scope, report_id)
+        if cache_scope is not None
+        else None
+    )
+    if cache_key is not None:
+        cached = _data_cache.get(cache_key)
+        if cached is not None:
+            return cached
     stmt = select(AuditHistory).where(AuditHistory.id == report_id)
     r = db.execute(stmt).scalar_one_or_none()
-    return r.to_dict() if r else None
+    result = r.to_dict() if r else None
+    if cache_key is not None and result is not None:
+        _data_cache.put(cache_key, result)
+    return result
 
 # ==============================================================================
 # 6. QUẢN LÝ DIỄN ĐÀN CỘNG ĐỒNG & TOGGLE CHIA SẺ
@@ -1631,6 +1827,17 @@ def get_forum_posts(
     sort_by_reports: bool = False,
     viewer_user_id: Optional[str] = None
 ) -> List[dict]:
+    cache_scope = _data_cache_scope(db)
+    cache_key = (
+        ("forum", cache_scope, limit, offset, sort_by_reports, viewer_user_id)
+        if cache_scope is not None
+        else None
+    )
+    if cache_key is not None:
+        cached = _data_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
     if sort_by_reports:
         report_count_subq = (
             select(func.count(ForumReport.id))
@@ -1647,6 +1854,19 @@ def get_forum_posts(
         stmt = select(ForumPost).order_by(desc(ForumPost.created_at)).limit(limit).offset(offset)
 
     posts = db.execute(stmt).scalars().all()
+    report_counts = {}
+    if posts:
+        report_counts = dict(db.execute(
+            select(ForumReport.post_id, func.count(ForumReport.id))
+            .where(
+                ForumReport.status == "PENDING",
+                ForumReport.post_id.in_([post.id for post in posts]),
+            )
+            .group_by(ForumReport.post_id)
+        ).all())
+        for post in posts:
+            post._reports_count = report_counts.get(post.id, 0)
+
     results = []
     viewer_votes = {}
     if viewer_user_id and posts:
@@ -1664,6 +1884,8 @@ def get_forum_posts(
         if data:
             data["viewer_vote"] = viewer_votes.get(p.id)
             results.append(data)
+    if cache_key is not None:
+        _data_cache.put(cache_key, results)
     return results
 
 def get_forum_post_by_id(db: Session, post_id: str) -> Optional[dict]:
@@ -1672,7 +1894,15 @@ def get_forum_post_by_id(db: Session, post_id: str) -> Optional[dict]:
             (ForumPost.id == post_id) | (ForumPost.origin_report_id == post_id)
         )
         p = db.execute(stmt).scalar_one_or_none()
-        return _safe_serialize_post(p) if p else None
+        if not p:
+            return None
+        p._reports_count = db.execute(
+            select(func.count(ForumReport.id)).where(
+                ForumReport.post_id == p.id,
+                ForumReport.status == "PENDING",
+            )
+        ).scalar_one()
+        return _safe_serialize_post(p)
     except Exception as e:
         print(f"[FORUM POST BY ID ERROR]: {e}")
         return None
@@ -1721,6 +1951,7 @@ def create_direct_forum_post(
 
     db.add(post_record)
     db.commit()
+    invalidate_forum_cache()
     db.refresh(post_record)
     return _safe_serialize_post(post_record) or {}
 
@@ -1751,6 +1982,8 @@ def toggle_forum_share(db: Session, report_id: str, user_id: str) -> dict:
                     h_item.is_public = False
 
                 db.commit()
+                invalidate_forum_cache()
+                invalidate_history_cache(report_id=report_id)
                 return {
                     "status": "success",
                     "code": 200,
@@ -1818,6 +2051,8 @@ def toggle_forum_share(db: Session, report_id: str, user_id: str) -> dict:
             target_item.is_public = True
             db.add(cloned_post)
             db.commit()
+            invalidate_forum_cache()
+            invalidate_history_cache(report_id=report_id)
 
             return {
                 "status": "success",
@@ -1906,6 +2141,9 @@ def vote_forum_post(
                 (voter.fullname or voter.username) if voter else "Một thành viên", post.id
             )
         db.commit()
+        invalidate_forum_cache()
+        if post.user_id:
+            invalidate_user_notifications_cache(post.user_id)
 
     return {
         "status": "success",
@@ -1953,6 +2191,9 @@ def add_forum_comment(
             "Có bình luận mới trong bài viết của bạn", username or "Một thành viên", post.id
         )
     db.commit()
+    invalidate_forum_cache()
+    if post.user_id:
+        invalidate_user_notifications_cache(post.user_id)
     db.refresh(post)
 
     return {
@@ -1992,6 +2233,26 @@ def get_user_notifications(
     start_date: str = "",
     end_date: str = ""
 ) -> list:
+    cache_scope = _data_cache_scope(db)
+    cache_key = (
+        (
+            "notifications",
+            cache_scope,
+            user_id,
+            is_admin,
+            limit,
+            keyword,
+            start_date,
+            end_date,
+        )
+        if cache_scope is not None
+        else None
+    )
+    if cache_key is not None:
+        cached = _data_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
     stmt = (
         select(UserNotification)
         .where(UserNotification.user_id == user_id)
@@ -2041,7 +2302,10 @@ def get_user_notifications(
         items = [item for item in items if item.get("created_at", "")[:10] <= end_date]
 
     items.sort(key=lambda item: item.get("created_at", ""), reverse=True)
-    return items[:limit] if limit is not None else items
+    result = items[:limit] if limit is not None else items
+    if cache_key is not None:
+        _data_cache.put(cache_key, result)
+    return result
 
 
 def delete_user_notification(db: Session, notification_id: str, user_id: str) -> bool:
@@ -2052,6 +2316,7 @@ def delete_user_notification(db: Session, notification_id: str, user_id: str) ->
         )
     )
     db.commit()
+    invalidate_user_notifications_cache(user_id)
     return bool(result.rowcount)
 
 
@@ -2060,6 +2325,7 @@ def delete_all_user_notifications(db: Session, user_id: str) -> int:
         delete(UserNotification).where(UserNotification.user_id == user_id)
     )
     db.commit()
+    invalidate_user_notifications_cache(user_id)
     return int(result.rowcount or 0)
 
 
@@ -2074,6 +2340,7 @@ def mark_notification_read(db: Session, notification_id: str, user_id: str) -> b
         return False
     notification.is_read = True
     db.commit()
+    invalidate_user_notifications_cache(user_id)
     return True
 
 def search_forum_posts(db: Session, keyword: str) -> List[dict]:
@@ -2147,6 +2414,7 @@ def create_forum_report(
     try:
         db.commit()
         db.refresh(report_record)
+        invalidate_forum_cache()
         return True, "Đã gửi báo cáo vi phạm đến Quản trị viên thành công!", report_record.to_dict()
     except Exception as e:
         db.rollback()
@@ -2167,14 +2435,33 @@ def get_admin_reports_grouped(db: Session, limit: int = 20, offset: int = 0) -> 
         )
         grouped_rows = db.execute(subq).all()
 
+        post_ids = [post_id for post_id, _ in grouped_rows]
+        if not post_ids:
+            return []
+
+        posts_by_id = {
+            post.id: post
+            for post in db.execute(
+                select(ForumPost).where(ForumPost.id.in_(post_ids))
+            ).scalars().all()
+        }
+        reports_by_post = {post_id: [] for post_id in post_ids}
+        for report in db.execute(
+            select(ForumReport)
+            .where(
+                ForumReport.post_id.in_(post_ids),
+                ForumReport.status == "PENDING",
+            )
+            .order_by(desc(ForumReport.created_at))
+        ).scalars().all():
+            reports_by_post.setdefault(report.post_id, []).append(report)
+
         output = []
         for post_id, r_count in grouped_rows:
-            post = db.execute(select(ForumPost).where(ForumPost.id == post_id)).scalar_one_or_none()
-            reps = db.execute(
-                select(ForumReport)
-                .where(ForumReport.post_id == post_id, ForumReport.status == "PENDING")
-                .order_by(desc(ForumReport.created_at))
-            ).scalars().all()
+            post = posts_by_id.get(post_id)
+            if post:
+                post._reports_count = r_count
+            reps = reports_by_post.get(post_id, [])
 
             reasons_list = [
                 {
@@ -2235,6 +2522,8 @@ def dismiss_post_reports(db: Session, post_id: str) -> Tuple[bool, str]:
     for r in reps:
         r.status = "DISMISSED"
     db.commit()
+    invalidate_forum_cache()
+    invalidate_user_notifications_cache()
     return True, f"Đã bỏ qua toàn bộ {len(reps)} báo cáo vi phạm của bài viết."
 
 def delete_reported_post_admin(db: Session, post_id: str, reason: str) -> Tuple[bool, str]:
@@ -2269,6 +2558,11 @@ def delete_reported_post_admin(db: Session, post_id: str, reason: str) -> Tuple[
 
         db.delete(post)
         db.commit()
+        invalidate_forum_cache()
+        invalidate_history_cache(report_id=post.origin_report_id)
+        if post.user_id:
+            invalidate_user_notifications_cache(post.user_id)
+        invalidate_user_notifications_cache()
         return True, "Đã xóa bài viết khỏi Diễn đàn và gửi thông báo kèm lý do cho tác giả."
     except Exception as error:
         db.rollback()

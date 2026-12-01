@@ -12,6 +12,10 @@ import hashlib
 import secrets
 import datetime
 import smtplib
+import time
+import copy
+import threading
+from collections import OrderedDict
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from typing import Optional, Tuple, List, Set
@@ -25,6 +29,12 @@ import database
 from models import User, UserSession, PasswordResetToken, UserNotification
 
 USERS_JSON_LEGACY = "users.json"
+_AUTH_CACHE_TTL_SECONDS = 30
+_AUTH_CACHE_MAX_SIZE = 2048
+_AUTH_CACHE_LOCK = threading.RLock()
+_session_user_cache = OrderedDict()
+_effective_settings_cache = OrderedDict()
+_ORIGINAL_SESSION_LOCAL = database.SessionLocal
 
 # ==============================================================================
 # 1. HỆ THỐNG MÃ HÓA 2 CHIỀU ĐỐI XỨNG (FERNET / AES) CHO KHÓA API CÁ NHÂN (BYOK)
@@ -188,6 +198,74 @@ def get_user_by_id(db: Session, user_id: str) -> Optional[User]:
     stmt = select(User).where(User.id == user_id)
     return db.execute(stmt).scalar_one_or_none()
 
+
+_ORIGINAL_GET_USER_BY_ID = get_user_by_id
+
+
+def _production_cache_scope(db: Session) -> Optional[int]:
+    try:
+        if database.SessionLocal is not _ORIGINAL_SESSION_LOCAL:
+            return None
+        if db.get_bind() is not database.engine:
+            return None
+    except (AttributeError, TypeError):
+        return None
+    return id(database.engine)
+
+
+def _cache_get(cache: OrderedDict, key):
+    now = time.monotonic()
+    with _AUTH_CACHE_LOCK:
+        entry = cache.get(key)
+        if entry is None:
+            return None
+        expires_at, value = entry
+        if expires_at <= now:
+            cache.pop(key, None)
+            return None
+        cache.move_to_end(key)
+        return copy.deepcopy(value)
+
+
+def _cache_put(cache: OrderedDict, key, value) -> None:
+    with _AUTH_CACHE_LOCK:
+        cache[key] = (
+            time.monotonic() + _AUTH_CACHE_TTL_SECONDS,
+            copy.deepcopy(value),
+        )
+        cache.move_to_end(key)
+        while len(cache) > _AUTH_CACHE_MAX_SIZE:
+            cache.popitem(last=False)
+
+
+def invalidate_session_cache(token: Optional[str] = None) -> None:
+    if not token:
+        return
+    with _AUTH_CACHE_LOCK:
+        for key in list(_session_user_cache):
+            if key[-1] == token:
+                _session_user_cache.pop(key, None)
+
+
+def invalidate_user_auth_cache(user_id: Optional[str]) -> None:
+    if not user_id:
+        return
+    with _AUTH_CACHE_LOCK:
+        for key, entry in list(_session_user_cache.items()):
+            if entry[1].get("id") == user_id:
+                _session_user_cache.pop(key, None)
+        for key in list(_effective_settings_cache):
+            if key[1] == user_id:
+                _effective_settings_cache.pop(key, None)
+
+
+def _invalidate_user_notifications(user_id: str) -> None:
+    try:
+        core_module = __import__("core")
+        core_module.invalidate_user_notifications_cache(user_id)
+    except ImportError:
+        return
+
 def get_user_by_username(db: Session, username: str) -> Optional[User]:
     if not username:
         return None
@@ -335,6 +413,7 @@ def change_password(
     user.password_hash = hash_password(clean_new)
     try:
         db.commit()
+        invalidate_user_auth_cache(user.id)
         return True, "Đổi mật khẩu thành công!"
     except Exception as e:
         db.rollback()
@@ -570,14 +649,28 @@ def create_session(db: Session, user_data: dict) -> str:
 def get_user_from_session(db: Session, token: str) -> Optional[dict]:
     if not token:
         return None
-    stmt = select(UserSession).where(UserSession.token == token)
-    session_record = db.execute(stmt).scalar_one_or_none()
-    if not session_record:
-        return None
+    cache_scope = _production_cache_scope(db)
+    cache_key = (cache_scope, token) if cache_scope is not None else None
+    if cache_key is not None:
+        cached = _cache_get(_session_user_cache, cache_key)
+        if cached is not None:
+            if cached.get("is_banned"):
+                reason = cached.get("ban_reason") or "Vi phạm chính sách cộng đồng."
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Tài khoản của bạn đã bị khóa. Lý do: {reason}"
+                )
+            return cached
 
-    user = get_user_by_id(db, session_record.user_id)
-    if not user:
+    stmt = (
+        select(UserSession, User)
+        .join(User, User.id == UserSession.user_id)
+        .where(UserSession.token == token)
+    )
+    row = db.execute(stmt).one_or_none()
+    if not row:
         return None
+    session_record, user = row
 
     if user.is_banned:
         reason = user.ban_reason or "Vi phạm chính sách cộng đồng."
@@ -588,11 +681,14 @@ def get_user_from_session(db: Session, token: str) -> Optional[dict]:
 
     user_dict = clean_user_data(user, is_admin_session=bool(session_record.is_admin))
     user_dict["session_token"] = token
+    if cache_key is not None:
+        _cache_put(_session_user_cache, cache_key, user_dict)
     return user_dict
 
 def delete_session(db: Session, token: str) -> bool:
     if not token:
         return False
+    invalidate_session_cache(token)
     stmt = select(UserSession).where(UserSession.token == token)
     session_record = db.execute(stmt).scalar_one_or_none()
     if session_record:
@@ -613,6 +709,7 @@ def delete_session(db: Session, token: str) -> bool:
                 user.is_admin = False
 
         db.commit()
+        invalidate_user_auth_cache(user_id)
         return True
     return False
 
@@ -627,11 +724,13 @@ def delete_user_all_sessions(db: Session, user_id: str) -> bool:
         user.is_admin = False
 
     db.commit()
+    invalidate_user_auth_cache(user_id)
     return True
 
 def exit_admin_session(db: Session, token: str) -> bool:
     if not token:
         return False
+    invalidate_session_cache(token)
     stmt = select(UserSession).where(UserSession.token == token)
     sess = db.execute(stmt).scalar_one_or_none()
     if sess:
@@ -652,6 +751,7 @@ def exit_admin_session(db: Session, token: str) -> bool:
                 user.is_admin = False
 
         db.commit()
+        invalidate_user_auth_cache(user_id)
         return True
     return False
 
@@ -662,6 +762,20 @@ def get_current_user(request: Request, db: Session = Depends(database.get_db)) -
         if auth_header.startswith("Bearer "):
             token = auth_header[7:].strip()
     if token:
+        if (
+            getattr(request.state, "session_auth_checked", False)
+            and getattr(request.state, "session_auth_token", None) == token
+        ):
+            cached_user = getattr(request.state, "session_auth_user", None)
+            auth_error = getattr(request.state, "session_auth_error", None)
+            if auth_error:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=auth_error)
+            if cached_user and cached_user.get("is_banned"):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Tài khoản của bạn đã bị khóa do vi phạm tiêu chuẩn cộng đồng."
+                )
+            return cached_user
         user = get_user_from_session(db, token)
         if user and user.get("is_banned"):
             raise HTTPException(
@@ -689,6 +803,27 @@ def get_current_admin_user(current_user: Optional[dict] = Depends(get_current_us
 # ==============================================================================
 
 def get_user_effective_settings(db: Session, user_id: Optional[str], mask: bool = False) -> dict:
+    cache_scope = (
+        _production_cache_scope(db)
+        if user_id and get_user_by_id is _ORIGINAL_GET_USER_BY_ID
+        else None
+    )
+    cache_key = (
+        (cache_scope, user_id, bool(mask))
+        if cache_scope is not None
+        else None
+    )
+    if cache_key is not None:
+        cached = _cache_get(_effective_settings_cache, cache_key)
+        if cached is not None:
+            return cached
+    result = _build_user_effective_settings(db, user_id, mask)
+    if cache_key is not None:
+        _cache_put(_effective_settings_cache, cache_key, result)
+    return result
+
+
+def _build_user_effective_settings(db: Session, user_id: Optional[str], mask: bool) -> dict:
     def add_trial_metadata(settings: dict, user: Optional[User] = None) -> dict:
         trial_uses_used = int(getattr(user, "trial_uses_used", 0) or 0) if user else 0
         settings["has_user_openrouter_key"] = bool(
@@ -830,6 +965,7 @@ def consume_user_trial_use(db: Session, user_id: str) -> Tuple[bool, int]:
             db.rollback()
             return False, 0
         db.commit()
+        invalidate_user_auth_cache(user_id)
         uses_used = db.execute(
             select(User.trial_uses_used).where(User.id == user_id)
         ).scalar_one_or_none()
@@ -851,6 +987,7 @@ def refund_user_trial_use(db: Session, user_id: str) -> None:
             .values(trial_uses_used=User.trial_uses_used - 1)
         )
         db.commit()
+        invalidate_user_auth_cache(user_id)
     except Exception:
         db.rollback()
         raise
@@ -922,6 +1059,7 @@ def save_user_custom_settings(db: Session, user_id: str, new_settings: dict) -> 
 
     try:
         db.commit()
+        invalidate_user_auth_cache(user_id)
         return True, "Đã lưu cấu hình và mã hóa OpenRouter, Exa API Key an toàn vào cơ sở dữ liệu!"
     except Exception as e:
         db.rollback()
@@ -941,6 +1079,7 @@ def reset_user_custom_settings(db: Session, user_id: str) -> Tuple[bool, str]:
 
     try:
         db.commit()
+        invalidate_user_auth_cache(user_id)
         return True, "Đã khôi phục cấu hình về mặc định gốc của hệ thống."
     except Exception as e:
         db.rollback()
@@ -1020,6 +1159,9 @@ def set_user_ban_status(
             db.execute(delete(UserSession).where(UserSession.user_id == target_user_id))
             user.is_admin = False
         db.commit()
+        invalidate_user_auth_cache(target_user_id)
+        if is_banned:
+            _invalidate_user_notifications(target_user_id)
         status_text = "khóa" if is_banned else "mở khóa"
         msg = f"Đã {status_text} tài khoản '{user.username}' thành công!"
         if reason and is_banned:

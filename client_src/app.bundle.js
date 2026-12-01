@@ -14,6 +14,7 @@ window.__pastedImages = window.__pastedImages || [];
 let videoStream = null;
 let currentLimits = { max_prompt_words: 3500, max_files: 5, max_url_words: 3500 };
 let cachedHistoryData = [];
+const streamCompletedHistoryIds = new Set();
 let cachedForumData = [];
 const deletedHistoryIds = new Set();
 const deletedForumPostIds = new Set();
@@ -177,6 +178,50 @@ function persistHistoryCache() {
     }
 }
 
+function upsertStreamHistoryItem(reportId, status, fullReport, session) {
+    if (!reportId || !currentUser?.id) return;
+    streamCompletedHistoryIds.add(String(reportId));
+    const payload = activeTaskPayloads[reportId] || {};
+    const existingIndex = cachedHistoryData.findIndex(
+        item => String(item.id) === String(reportId)
+    );
+    const item = existingIndex >= 0 ? cachedHistoryData[existingIndex] : {};
+    const privateCategory = isGroupBContent(fullReport);
+    const lacksContext = isGroupACContent(fullReport);
+    Object.assign(item, {
+        id: reportId,
+        user_id: currentUser.id,
+        username: currentUser.username || "",
+        timestamp: item.timestamp || new Date().toISOString(),
+        created_at: item.created_at || new Date().toISOString(),
+        status,
+        is_public: item.is_public === true,
+        is_shareable: !(privateCategory || lacksContext),
+        group: privateCategory ? "B" : (lacksContext ? "A_C" : "FACT_CHECK"),
+        query: item.query || payload.user_display || payload.prompt || session?.title || "",
+        query_input: item.query_input || payload.user_display || payload.prompt || session?.title || "",
+        raw_prompt: item.raw_prompt || payload.prompt || payload.user_display || "",
+        session_title: session?.title || item.session_title || "",
+        urls: item.urls || payload.urls || [],
+        url_titles: item.url_titles || payload.url_titles || [],
+        media: item.media || payload.reused_media || [],
+        scraped_content: item.scraped_content || "",
+        google_search_queries: item.google_search_queries || [],
+        sources_verified: getCachedReportSources(reportId),
+        report_summary: fullReport.slice(0, 250),
+        full_report: fullReport,
+        ai_analysis: fullReport
+    });
+    if (existingIndex >= 0) cachedHistoryData.splice(existingIndex, 1);
+    cachedHistoryData.unshift(item);
+    persistHistoryCache();
+    if (document.getElementById('historyModal')?.style.display === 'flex') {
+        performClientSearchHistory(
+            document.getElementById('historySearchInput')?.value.trim() || ""
+        );
+    }
+}
+
 function persistForumCache() {
     try {
         localStorage.setItem('factai_forum_cache', JSON.stringify(cachedForumData));
@@ -206,6 +251,7 @@ const lastFollowupMap = {};
 
 // Khóa chống share dồn dập
 const activeShareOperations = new Set();
+const activeForumVoteOperations = new Set();
 
 /* ==============================================================================
    3. [VẤN ĐỀ 4] TRACK ACTIVE AI REQUESTS BY SESSION
@@ -221,7 +267,7 @@ let globalAILockSequence = 0;
 let globalAILockToken = null;
 const activeGlobalAILocks = new Map();
 
-function createStreamRenderScheduler(render, intervalMs = 60) {
+function createStreamRenderScheduler(render, intervalMs = 85) {
     let timerId = null;
     let frameId = null;
     let lastRenderedAt = 0;
@@ -287,6 +333,7 @@ function startTaskStatusPolling(reportId, session, requestGeneration) {
     const canContinue = () =>
         !stopped &&
         session.isGenerating &&
+        !["COMPLETED", "STOPPED", "CANCELLED", "ERROR"].includes(session.taskStatus) &&
         session.requestGeneration === requestGeneration &&
         !session.historySnapshotRendered;
 
@@ -306,6 +353,7 @@ function startTaskStatusPolling(reportId, session, requestGeneration) {
             if (response.ok) {
                 pollErrorLogged = false;
                 const task = await response.json();
+                if (task.status) session.taskStatus = String(task.status).toUpperCase();
                 if (canContinue() && task.url_titles_ready && Array.isArray(task.url_titles)) {
                     const titleSignature = JSON.stringify(task.url_titles);
                     if (session.urlTitlesSignature !== titleSignature) {
@@ -829,7 +877,9 @@ function initInteractiveParticleCanvas() {
     }
 
     function animateParticles(timestamp = 0) {
-        if (document.hidden || document.body.classList.contains('guided-tour-active')) {
+        if (document.hidden
+            || !document.body.classList.contains('poster-mode')
+            || document.body.classList.contains('guided-tour-active')) {
             particleAnimationId = null;
             return;
         }
@@ -854,11 +904,27 @@ function initInteractiveParticleCanvas() {
 
     function startAnimation() {
         if (!document.hidden
+            && document.body.classList.contains('poster-mode')
             && !document.body.classList.contains('guided-tour-active')
             && particleAnimationId === null) {
             particleAnimationId = requestAnimationFrame(animateParticles);
         }
     }
+
+    const syncPosterAnimation = () => {
+        if (document.body.classList.contains('poster-mode')) {
+            resizeCanvas();
+            startAnimation();
+        } else if (particleAnimationId !== null) {
+            cancelAnimationFrame(particleAnimationId);
+            particleAnimationId = null;
+        }
+    };
+    const posterModeObserver = new MutationObserver(syncPosterAnimation);
+    posterModeObserver.observe(document.body, {
+        attributes: true,
+        attributeFilter: ['class']
+    });
 
     window.addEventListener('factai:guided-tour-start', () => {
         if (particleAnimationId !== null) cancelAnimationFrame(particleAnimationId);
@@ -874,7 +940,7 @@ function initInteractiveParticleCanvas() {
     });
 
     initParticles();
-    animateParticles();
+    startAnimation();
 }
 
 /* ==============================================================================
@@ -1229,6 +1295,11 @@ function searchInboxNotifications() {
 async function deleteNotificationItem(notificationId, button) {
     if (!notificationId || button?.disabled) return;
     if (!window.confirm('Xóa thông báo này khỏi hộp thư?')) return;
+    const row = button?.closest('.inbox-item-row');
+    const parent = row?.parentNode;
+    const nextSibling = row?.nextSibling;
+    const savedRow = row?.cloneNode(true);
+    row?.remove();
     if (button) {
         button.disabled = true;
         button.setAttribute('aria-busy', 'true');
@@ -1239,11 +1310,13 @@ async function deleteNotificationItem(notificationId, button) {
             method: 'DELETE',
             headers: { 'ngrok-skip-browser-warning': 'true' }
         });
-        const data = await readInboxResponse(response);
+        await readInboxResponse(response);
         showToast('Đã xóa thông báo.', 'fa-solid fa-trash-can');
-        await loadInboxNotifications();
-        await refreshNotificationBadge();
+        void refreshNotificationBadge();
     } catch (error) {
+        if (savedRow && parent?.isConnected) {
+            parent.insertBefore(savedRow, nextSibling?.parentNode === parent ? nextSibling : null);
+        }
         showToast(error.message || 'Không thể xóa thông báo.', 'fa-solid fa-triangle-exclamation');
     } finally {
         if (button?.isConnected) {
@@ -1258,6 +1331,9 @@ async function deleteAllNotifications(button) {
     if (button?.disabled) return;
     if (!window.confirm('Xóa toàn bộ thông báo khỏi hộp thư? Thao tác này không thể hoàn tác.')) return;
     const originalButtonContent = button?.innerHTML;
+    const inboxList = document.getElementById('inboxNotificationList');
+    const previousInboxMarkup = inboxList?.innerHTML;
+    if (inboxList) inboxList.innerHTML = '<div class="inbox-empty">Đang xóa thông báo...</div>';
     if (button) {
         button.disabled = true;
         button.setAttribute('aria-busy', 'true');
@@ -1270,9 +1346,10 @@ async function deleteAllNotifications(button) {
         });
         const data = await readInboxResponse(response);
         showToast(`Đã xóa ${Number(data.deleted_count) || 0} thông báo.`, 'fa-solid fa-trash-can');
-        await loadInboxNotifications();
-        await refreshNotificationBadge();
+        if (inboxList) inboxList.innerHTML = '<div class="inbox-empty">Hộp thư của bạn đang trống.</div>';
+        void refreshNotificationBadge();
     } catch (error) {
+        if (inboxList && previousInboxMarkup !== undefined) inboxList.innerHTML = previousInboxMarkup;
         showToast(error.message || 'Không thể xóa toàn bộ thông báo.', 'fa-solid fa-triangle-exclamation');
     } finally {
         if (button) {
@@ -1296,6 +1373,8 @@ async function openNotificationItem(notificationId, postId, type, button) {
     if (button?.disabled) return;
     const notificationIcon = button?.querySelector('.inbox-item-icon i');
     const originalIconClass = notificationIcon?.className;
+    const wasUnread = button?.classList.contains('unread') || false;
+    button?.classList.remove('unread');
     if (button) {
         button.disabled = true;
         button.setAttribute('aria-busy', 'true');
@@ -1309,7 +1388,9 @@ async function openNotificationItem(notificationId, postId, type, button) {
                     headers: { 'ngrok-skip-browser-warning': 'true' }
                 });
                 if (!response.ok) throw new Error('Không thể cập nhật trạng thái đã đọc.');
+                void refreshNotificationBadge();
             } catch (error) {
+                if (wasUnread) button?.classList.add('unread');
                 console.error('[INBOX] Could not mark notification read:', error);
                 showToast(error.message || 'Không thể cập nhật trạng thái thông báo.', 'fa-solid fa-triangle-exclamation');
                 return;
@@ -3864,7 +3945,15 @@ async function send(forceSend = false, payloadOverride = null) {
                 throw new Error("EMPTY_AI_RESPONSE");
             }
 
-            if (!targetSessionRef.historySnapshotRendered) targetSessionRef.status = "COMPLETED";
+            if (!targetSessionRef.historySnapshotRendered) {
+                targetSessionRef.status = "COMPLETED";
+                upsertStreamHistoryItem(
+                    assignedReportId,
+                    "COMPLETED",
+                    targetSessionRef.fullMarkdownText,
+                    targetSessionRef
+                );
+            }
             showToast(`✅ Đã hoàn thành kiểm duyệt: ${sessionTitle}`, "fa-solid fa-circle-check");
         } catch(e) {
             let errMsg = "";
@@ -3942,15 +4031,18 @@ async function send(forceSend = false, payloadOverride = null) {
             releaseGlobalAILock(requestLockToken);
 
             renderChatSessionsTabs();
-            await fetchHistoryData(true);
-            const historySynced = await refreshSessionReportFromHistory(
-                targetSessionRef.id,
-                assignedReportId,
-                requestGeneration
-            );
+            const historySync = new Promise(resolve => setTimeout(resolve, 300))
+                .then(() => fetchHistoryData(true))
+                .then(() => refreshSessionReportFromHistory(
+                    targetSessionRef.id,
+                    assignedReportId,
+                    requestGeneration
+                ));
+            void historySync.catch(error => {
+                console.debug("[HISTORY SYNC] Background refresh failed:", error);
+            });
 
-            if (!historySynced) {
-                if (!hadError && !wasStopped) {
+            if (!hadError && !wasStopped) {
                     const feedbackBarHtml = renderFeedbackBarHTML(assignedReportId, 0, 0, [], targetSessionRef.fullMarkdownText, false, false);
                     const finalHtml = formatSearchSources(
                         targetSessionRef.fullMarkdownText,
@@ -3999,8 +4091,7 @@ async function send(forceSend = false, payloadOverride = null) {
                     botBubble.innerHTML += stoppedFooterHtml;
                 }
 
-                persistSessionBubble(targetSessionRef, `bot-bubble-${clientReportId}`, botBubble);
-            }
+            persistSessionBubble(targetSessionRef, `bot-bubble-${clientReportId}`, botBubble);
         }
     })();
 }
@@ -4598,6 +4689,12 @@ async function handleRegenerate(reportId) {
             fullMarkdownText += finalChunk;
             currentSession.streamBuffer = fullMarkdownText;
             currentSession.fullMarkdownText = fullMarkdownText;
+            upsertStreamHistoryItem(
+                reportId,
+                "COMPLETED",
+                fullMarkdownText,
+                currentSession
+            );
         }
         showToast("✅ Đã tạo lại báo cáo thành công!", "fa-solid fa-circle-check");
     } catch(e) {
@@ -4645,16 +4742,19 @@ async function handleRegenerate(reportId) {
             currentSession.lockToken = null;
         }
         releaseGlobalAILock(requestLockToken);
-        await fetchHistoryData(true);
         notifyReportDetailChanged(reportId);
-        const historySynced = await refreshSessionReportFromHistory(
-            currentSession.id,
-            reportId,
-            requestGeneration
-        );
+        const historySync = new Promise(resolve => setTimeout(resolve, 300))
+            .then(() => fetchHistoryData(true))
+            .then(() => refreshSessionReportFromHistory(
+                currentSession.id,
+                reportId,
+                requestGeneration
+            ));
+        void historySync.catch(error => {
+            console.debug("[HISTORY SYNC] Background refresh failed:", error);
+        });
 
-        if (!historySynced) {
-            if (!regenError && !regenStopped) {
+        if (!regenError && !regenStopped) {
                 const finalReportText = currentSession.fullMarkdownText || fullMarkdownText;
                 const feedbackBarHtml = renderFeedbackBarHTML(reportId, 0, 0, [], finalReportText, false, false);
                 botBubble.innerHTML = formatSearchSources(
@@ -4670,8 +4770,7 @@ async function handleRegenerate(reportId) {
                 }
             }
 
-            persistSessionBubble(currentSession, `bot-bubble-${reportId}`, botBubble);
-        }
+        persistSessionBubble(currentSession, `bot-bubble-${reportId}`, botBubble);
         renderChatSessionsTabs();
     }
 }
@@ -5641,22 +5740,36 @@ function renderCommentsItemsHTML(commentsList, postId = '') {
 
 async function voteReport(reportId, voteType, btnEl, event) {
     if (event) event.stopPropagation();
-    try {
-        const response = await fetch(`${window.location.origin}/api/forum/${encodeURIComponent(reportId)}/vote`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' },
-            body: JSON.stringify({ vote_type: voteType })
-        });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.detail || 'Không thể ghi nhận lựa chọn.');
-        document.querySelectorAll(`[id="count-agree-${CSS.escape(reportId)}"]`).forEach(el => el.textContent = data.agree_count);
-        document.querySelectorAll(`[id="count-disagree-${CSS.escape(reportId)}"]`).forEach(el => el.textContent = data.disagree_count);
-        const forumPost = cachedForumData.find(item => item.id === reportId || item.origin_report_id === reportId);
+    const operationId = String(reportId);
+    if (activeForumVoteOperations.has(operationId)) return;
+    activeForumVoteOperations.add(operationId);
+    const forumPost = cachedForumData.find(item =>
+        String(item.id) === String(reportId) || String(item.origin_report_id) === String(reportId)
+    );
+    const countInDom = id => Number(
+        document.querySelector(`[id="${id}-${CSS.escape(reportId)}"]`)?.textContent
+    ) || 0;
+    const previousState = {
+        agree: Number(forumPost?.agree_count ?? countInDom('count-agree')) || 0,
+        disagree: Number(forumPost?.disagree_count ?? countInDom('count-disagree')) || 0,
+        vote: forumPost?.viewer_vote || null
+    };
+    const applyVoteState = (agreeCount, disagreeCount, selectedVote) => {
+        document.querySelectorAll(`[id="count-agree-${CSS.escape(reportId)}"]`).forEach(
+            el => { el.textContent = agreeCount; }
+        );
+        document.querySelectorAll(`[id="count-disagree-${CSS.escape(reportId)}"]`).forEach(
+            el => { el.textContent = disagreeCount; }
+        );
         if (forumPost) {
-            forumPost.agree_count = data.agree_count;
-            forumPost.disagree_count = data.disagree_count;
-            forumPost.viewer_vote = data.selected_vote;
-            localStorage.setItem('factai_forum_cache', JSON.stringify(cachedForumData));
+            forumPost.agree_count = agreeCount;
+            forumPost.disagree_count = disagreeCount;
+            forumPost.viewer_vote = selectedVote;
+            try {
+                localStorage.setItem('factai_forum_cache', JSON.stringify(cachedForumData));
+            } catch (error) {
+                console.warn('[FORUM CACHE] Could not persist vote update:', error);
+            }
         }
         document.querySelectorAll(
             `[id="btn-agree-${CSS.escape(reportId)}"],[id="btn-disagree-${CSS.escape(reportId)}"],` +
@@ -5669,21 +5782,44 @@ async function voteReport(reportId, voteType, btnEl, event) {
                 icon.classList.add('fa-regular');
             }
         });
-        const selected = data.selected_vote && (
-            document.getElementById(`btn-${data.selected_vote}-${reportId}`) ||
-            document.getElementById(`modal-btn-${data.selected_vote}-${reportId}`)
+        const selected = selectedVote && (
+            document.getElementById(`btn-${selectedVote}-${reportId}`) ||
+            document.getElementById(`modal-btn-${selectedVote}-${reportId}`)
         );
         if (selected) {
-            selected.classList.add(data.selected_vote === 'agree' ? 'active-agree' : 'active-disagree');
+            selected.classList.add(selectedVote === 'agree' ? 'active-agree' : 'active-disagree');
             const icon = selected.querySelector('i');
             if (icon) {
                 icon.classList.remove('fa-regular');
                 icon.classList.add('fa-solid');
             }
         }
+    };
+    const nextVote = previousState.vote === voteType ? null : voteType;
+    const nextAgree = previousState.agree
+        + (previousState.vote === 'agree' ? -1 : 0)
+        + (nextVote === 'agree' ? 1 : 0);
+    const nextDisagree = previousState.disagree
+        + (previousState.vote === 'disagree' ? -1 : 0)
+        + (nextVote === 'disagree' ? 1 : 0);
+    applyVoteState(nextAgree, nextDisagree, nextVote);
+    if (btnEl) btnEl.disabled = true;
+    try {
+        const response = await fetch(`${window.location.origin}/api/forum/${encodeURIComponent(reportId)}/vote`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' },
+            body: JSON.stringify({ vote_type: voteType })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || 'Không thể ghi nhận lựa chọn.');
+        applyVoteState(data.agree_count, data.disagree_count, data.selected_vote);
         showToast(data.action === 'removed' ? 'Đã gỡ lựa chọn của bạn.' : 'Đã ghi nhận lựa chọn của bạn.');
     } catch (error) {
+        applyVoteState(previousState.agree, previousState.disagree, previousState.vote);
         showToast(error.message || 'Không thể ghi nhận lựa chọn.', 'fa-solid fa-triangle-exclamation');
+    } finally {
+        activeForumVoteOperations.delete(operationId);
+        if (btnEl?.isConnected) btnEl.disabled = false;
     }
 }
 
@@ -5798,7 +5934,7 @@ async function askFollowupQuestion(reportId, questionText, isModal = false, targ
     const renderScheduler = createStreamRenderScheduler(() => {
         aiMsg.innerHTML = formatSearchSources(fullText);
         chatBox.scrollTop = chatBox.scrollHeight;
-    }, 60);
+    }, 85);
     try {
         const res = await fetch(`${window.location.origin}/api/followup`, {
             method: 'POST',
@@ -6688,7 +6824,22 @@ async function fetchHistoryData(forceRefresh = false) {
         const data = await res.json();
         if (!Array.isArray(data)) throw new Error("Dữ liệu lịch sử nhận được không đúng định dạng.");
         if (requestSequence !== historyFetchSequence) return cachedHistoryData;
-        cachedHistoryData = data.filter(item => !isClientDeleted(deletedHistoryIds, item.id));
+        const serverItems = data.filter(item => !isClientDeleted(deletedHistoryIds, item.id));
+        for (const localItem of cachedHistoryData) {
+            const id = String(localItem.id);
+            if (!streamCompletedHistoryIds.has(id)) continue;
+            const serverItem = serverItems.find(item => String(item.id) === id);
+            if (serverItem && !["PROCESSING", "PENDING"].includes(
+                String(serverItem.status || "").toUpperCase()
+            )) {
+                Object.assign(serverItem, localItem);
+                streamCompletedHistoryIds.delete(id);
+                continue;
+            }
+            if (!serverItem) serverItems.unshift(localItem);
+            else Object.assign(serverItem, localItem);
+        }
+        cachedHistoryData = serverItems;
         persistHistoryCache();
         performClientSearchHistory(document.getElementById('historySearchInput')?.value.trim() || "");
         return cachedHistoryData;
@@ -7179,11 +7330,22 @@ async function toggleShareToForum(reportId, event) {
         }
     }
 
+    const previousPublic = item?.is_public === true;
+    const optimisticPublic = !previousPublic;
     const targetButtons = document.querySelectorAll(`[data-share-report-id="${reportId}"], [data-share-toggle-id="${reportId}"]`);
-    const originalStates = [];
+    const originalStates = Array.from(targetButtons, btn => ({
+        btn,
+        html: btn.innerHTML,
+        disabled: btn.disabled
+    }));
+
+    if (item) {
+        item.is_public = optimisticPublic;
+        persistHistoryCache();
+    }
+    updateShareButtonUI(reportId, optimisticPublic);
 
     targetButtons.forEach(btn => {
-        originalStates.push({ btn, html: btn.innerHTML, disabled: btn.disabled });
         btn.disabled = true;
         btn.classList.add('btn-disabled');
         btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> <span>Đang xử lý...</span>`;
@@ -7211,13 +7373,20 @@ async function toggleShareToForum(reportId, event) {
             showToast(data.message, isNowPublic ? "fa-solid fa-bullhorn" : "fa-solid fa-circle-check");
 
             if (isNowPublic) {
-                await fetchForumData(true);
+                void fetchForumData(true).catch(error => {
+                    console.debug("[FORUM SYNC] Background refresh failed:", error);
+                });
             } else {
                 cachedForumData = cachedForumData.filter(p => (p.id !== reportId && p.origin_report_id !== reportId));
                 localStorage.setItem('factai_forum_cache', JSON.stringify(cachedForumData));
                 performClientSearchForum(document.getElementById('forumSearchInput')?.value.trim() || "");
             }
         } else {
+            if (item) {
+                item.is_public = previousPublic;
+                persistHistoryCache();
+            }
+            updateShareButtonUI(reportId, previousPublic);
             const errMsg = data.detail || data.message || "Không thể thực hiện thay đổi trạng thái chia sẻ.";
             showToast(errMsg, "fa-solid fa-triangle-exclamation");
             targetButtons.forEach((btn, idx) => {
@@ -7227,6 +7396,11 @@ async function toggleShareToForum(reportId, event) {
             });
         }
     } catch (err) {
+        if (item) {
+            item.is_public = previousPublic;
+            persistHistoryCache();
+        }
+        updateShareButtonUI(reportId, previousPublic);
         showToast("Lỗi kết nối khi gửi yêu cầu chia sẻ bài viết!", "fa-solid fa-circle-exclamation");
         targetButtons.forEach((btn, idx) => {
             btn.disabled = originalStates[idx].disabled;

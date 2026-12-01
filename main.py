@@ -278,18 +278,25 @@ rate_limiter = SlidingWindowRateLimiter()
 # 2. RATE LIMITING, ANTI-SPAM & SECURITY HEADERS MIDDLEWARE
 # ==============================================================================
 
-def _is_admin_session_token(token: str) -> bool:
+def _is_admin_session_token(token: str, request: Optional[Request] = None) -> bool:
     if not token:
         return False
     try:
         with database.SessionLocal() as _sess:
-            record = _sess.execute(
-                select(models.UserSession).where(
-                    models.UserSession.token == token,
-                    models.UserSession.is_admin == True
-                )
-            ).scalar_one_or_none()
-            return record is not None
+            user = auth.get_user_from_session(_sess, token)
+        if request is not None:
+            request.state.session_auth_checked = True
+            request.state.session_auth_token = token
+            request.state.session_auth_user = user
+            request.state.session_auth_error = None
+        return bool(user and user.get("is_admin"))
+    except HTTPException as error:
+        if request is not None and error.status_code == status.HTTP_403_FORBIDDEN:
+            request.state.session_auth_checked = True
+            request.state.session_auth_token = token
+            request.state.session_auth_user = None
+            request.state.session_auth_error = error.detail
+        return False
     except Exception:
         return False
 
@@ -460,7 +467,7 @@ class SecurityAndRateLimitMiddleware(BaseHTTPMiddleware):
         is_admin_bypass = False
         if session_token and needs_rate_limit:
             is_admin_bypass = await anyio.to_thread.run_sync(
-                _is_admin_session_token, session_token
+                _is_admin_session_token, session_token, request
             )
 
         if not is_admin_bypass and needs_rate_limit:
@@ -535,7 +542,11 @@ class SecurityAndRateLimitMiddleware(BaseHTTPMiddleware):
         elif path.startswith("/static/js/"):
             response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         elif path.startswith("/static/"):
-            response.headers["Cache-Control"] = "public, max-age=3600, must-revalidate"
+            response.headers["Cache-Control"] = (
+                "public, max-age=3600, must-revalidate"
+                if response.status_code < 400
+                else "no-store"
+            )
 
         return response
 
@@ -680,6 +691,68 @@ class AsyncTaskManager:
                 task["subscribers"].remove(q)
 
 task_manager = AsyncTaskManager()
+_pending_report_persists: Dict[str, asyncio.Task] = {}
+
+
+async def await_pending_report_persist(report_id: str) -> None:
+    pending = _pending_report_persists.get(report_id)
+    if pending is not None:
+        await asyncio.shield(pending)
+
+
+async def await_pending_report_persists_for_user(user_id: str) -> None:
+    pending_tasks = []
+    for report_id, pending in list(_pending_report_persists.items()):
+        task = task_manager.get_task_status(report_id)
+        if task and task.get("user_id") == user_id:
+            pending_tasks.append(asyncio.shield(pending))
+    if pending_tasks:
+        await asyncio.gather(*pending_tasks)
+
+
+def _schedule_report_persist(report_id: str, *args, **kwargs) -> None:
+    async def persist():
+        try:
+            await _persist_chat_status_async(*args, **kwargs)
+        except Exception:
+            logger.exception(
+                "[CHAT STREAM] Background persistence failed for report %s",
+                report_id,
+            )
+            raise
+
+    pending = asyncio.create_task(persist(), name=f"persist-report-{report_id}")
+    _pending_report_persists[report_id] = pending
+
+    def clear_successful_persist(task: asyncio.Task) -> None:
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is None and _pending_report_persists.get(report_id) is task:
+            _pending_report_persists.pop(report_id, None)
+
+    pending.add_done_callback(clear_successful_persist)
+
+
+async def _iterate_with_keepalive(async_iterable, interval_seconds: float = 15.0):
+    iterator = async_iterable.__aiter__()
+    pending = asyncio.create_task(anext(iterator))
+    try:
+        while True:
+            done, _ = await asyncio.wait({pending}, timeout=interval_seconds)
+            if not done:
+                yield None
+                continue
+            try:
+                chunk = pending.result()
+            except StopAsyncIteration:
+                return
+            yield chunk
+            pending = asyncio.create_task(anext(iterator))
+    finally:
+        if not pending.done():
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
 
 # ==============================================================================
 # 4. KEEP-ALIVE LOOP
@@ -842,6 +915,20 @@ def get_current_user_dependency(request: Request, db: Session = Depends(database
         if auth_header.startswith("Bearer "):
             token = auth_header[7:].strip()
     if token:
+        if (
+            getattr(request.state, "session_auth_checked", False)
+            and getattr(request.state, "session_auth_token", None) == token
+        ):
+            user = getattr(request.state, "session_auth_user", None)
+            auth_error = getattr(request.state, "session_auth_error", None)
+            if auth_error:
+                raise HTTPException(status_code=403, detail=auth_error)
+            if user and user.get("is_banned"):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Tài khoản của bạn đã bị khóa quyền truy cập do vi phạm tiêu chuẩn cộng đồng."
+                )
+            return user
         user = auth.get_user_from_session(db, token)
         if user and user.get("is_banned"):
             raise HTTPException(
@@ -1078,6 +1165,7 @@ async def upload_user_avatar(
             logger.exception("Could not remove uncommitted avatar upload %s", filename)
         raise HTTPException(status_code=500, detail="Không thể lưu ảnh đại diện.") from error
 
+    auth.invalidate_user_auth_cache(user["id"])
     _remove_managed_avatar(previous_avatar_url)
     return {"status": "success", "avatar_url": avatar_url}
 
@@ -1099,6 +1187,7 @@ def delete_user_avatar(
     except Exception as error:
         db.rollback()
         raise HTTPException(status_code=500, detail="Không thể đặt lại ảnh đại diện.") from error
+    auth.invalidate_user_auth_cache(user["id"])
     _remove_managed_avatar(previous_avatar_url)
     return {"status": "success", "avatar_url": ""}
 
@@ -1448,6 +1537,7 @@ async def cancel_task_endpoint(
 def verify_report_integrity(report_id: str, db: Session = Depends(database.get_db)):
     try:
         clean_id = report_id.strip()
+        anyio.from_thread.run(await_pending_report_persist, clean_id)
         stmt = select(models.AuditHistory).where(models.AuditHistory.id == clean_id)
         report = db.execute(stmt).scalar_one_or_none()
 
@@ -1544,6 +1634,35 @@ def _history_json_response(
     )
 
 
+def _overlay_in_memory_task_state(report: dict) -> dict:
+    task = task_manager.get_task_status(str(report.get("id") or ""))
+    if not task or task.get("status") not in config.TASK_TERMINAL_STATES:
+        return report
+
+    status_value = task["status"]
+    text = task.get("progress_text") or ""
+    report["status"] = status_value
+    if status_value == config.TASK_STATUS_COMPLETED:
+        report["full_report"] = text
+        report["ai_analysis"] = text
+        body = re.sub(r"(?s)---SOURCES_JSON---\s*.*$", "", text).strip()
+        report["report_summary"] = body[:250] + "..." if len(body) > 250 else body
+        if "thuộc dạng thông tin cá nhân hoặc trạng thái cảm xúc chủ quan" in text:
+            report["group"] = "B"
+            report["is_shareable"] = False
+        elif "không chứa tuyên bố thực tế cần thẩm định" in text or "thiếu ngữ cảnh" in text:
+            report["group"] = "A_C"
+            report["is_shareable"] = False
+    elif status_value == config.TASK_STATUS_ERROR:
+        report["report_summary"] = task.get("error") or report.get("report_summary", "")
+        report["full_report"] = text
+        report["ai_analysis"] = text
+    elif status_value in {config.TASK_STATUS_STOPPED, config.TASK_STATUS_CANCELLED}:
+        report["full_report"] = text
+        report["ai_analysis"] = text
+    return report
+
+
 @app.get("/api/history")
 def get_history(
     limit: int = 50,
@@ -1554,9 +1673,11 @@ def get_history(
     try:
         if not user:
             raise HTTPException(status_code=401, detail="Vui lòng đăng nhập để xem lịch sử kiểm duyệt cá nhân.")
-        return _history_json_response(
-            core.get_user_history(db, user["id"], limit=limit, offset=offset)
-        )
+        history_items = core.get_user_history(db, user["id"], limit=limit, offset=offset)
+        return _history_json_response([
+            _overlay_in_memory_task_state(item)
+            for item in history_items
+        ])
     except HTTPException as exc:
         return _history_json_response(
             {"detail": exc.detail}, exc.status_code, exc.headers
@@ -1575,9 +1696,11 @@ def search_history(
     try:
         if not user:
             raise HTTPException(status_code=401, detail="Vui lòng đăng nhập để tìm kiếm trong lịch sử.")
-        return _history_json_response(
-            core.search_user_history(db, user["id"], keyword)
-        )
+        history_items = core.search_user_history(db, user["id"], keyword)
+        return _history_json_response([
+            _overlay_in_memory_task_state(item)
+            for item in history_items
+        ])
     except HTTPException as exc:
         return _history_json_response(
             {"detail": exc.detail}, exc.status_code, exc.headers
@@ -1597,6 +1720,7 @@ def get_history_detail(
         rep = core.get_report_by_id(db, report_id)
         if not rep:
             raise HTTPException(status_code=404, detail="Bản ghi lịch sử kiểm duyệt không tồn tại.")
+        rep = _overlay_in_memory_task_state(rep)
         if rep.get("user_id") != (user or {}).get("id") and not rep.get("is_public"):
             if not user:
                 raise HTTPException(status_code=401, detail="Vui lòng đăng nhập để xem báo cáo riêng tư.")
@@ -1620,6 +1744,7 @@ def delete_single_report(
     try:
         if not user:
             raise HTTPException(status_code=401, detail="Vui lòng đăng nhập để thao tác.")
+        anyio.from_thread.run(await_pending_report_persist, report_id)
         success = core.delete_user_history_item(db, report_id, user["id"])
         if not success:
             raise HTTPException(status_code=404, detail="Không tìm thấy bài kiểm duyệt hoặc bạn không có quyền xóa.")
@@ -1637,6 +1762,7 @@ def clear_all_history(
     try:
         if not user:
             raise HTTPException(status_code=401, detail="Vui lòng đăng nhập để thao tác.")
+        anyio.from_thread.run(await_pending_report_persists_for_user, user["id"])
         core.clear_user_all_history(db, user["id"])
         return {"status": "success", "message": "Đã xóa toàn bộ lịch sử cá nhân (bài đăng trên Diễn đàn vẫn được bảo toàn)."}
     except HTTPException:
@@ -1654,6 +1780,7 @@ def toggle_share_report(
         if not user:
             raise HTTPException(status_code=401, detail="Vui lòng đăng nhập để thực hiện hành động này.")
 
+        anyio.from_thread.run(await_pending_report_persist, report_id)
         res = core.toggle_forum_share(db, report_id, user["id"])
         if res.get("code") == 403:
             raise HTTPException(status_code=403, detail=res.get("message"))
@@ -2883,6 +3010,7 @@ async def chat_endpoint(
         # [VẤN ĐỀ 2] Xác định đây có phải là regenerate không (report_id đã tồn tại)
         is_regenerate = bool(report_id and report_id.strip())
 
+        await await_pending_report_persist(final_report_id)
         await anyio.to_thread.run_sync(
             partial(
                 _run_with_database,
@@ -2990,7 +3118,12 @@ async def chat_endpoint(
                     sources_collector=source_collector
                 )
 
-                async for chunk in ai_generator:
+                thinking_open = False
+                async for chunk in _iterate_with_keepalive(ai_generator):
+                    if chunk is None:
+                        if thinking_open:
+                            yield "\n"
+                        continue
                     if first_token_at is None and chunk:
                         first_token_at = time.perf_counter()
                     # [VẤN ĐỀ 4] Kiểm tra xem task có bị đánh dấu cancel chưa
@@ -3000,6 +3133,10 @@ async def chat_endpoint(
                         break
 
                     full_text_buffer.append(chunk)
+                    if "---THINKING_START---" in chunk:
+                        thinking_open = True
+                    if "---THINKING_END---" in chunk:
+                        thinking_open = False
                     await task_manager.append_chunk(final_report_id, chunk)
                     yield chunk
 
@@ -3047,7 +3184,7 @@ async def chat_endpoint(
                     # Hoàn tất thành công
                     await task_manager.complete_task(final_report_id, complete_response)
 
-                    await _persist_chat_status_async(
+                    _schedule_report_persist(
                         final_report_id,
                         config.TASK_STATUS_COMPLETED,
                         complete_response,
