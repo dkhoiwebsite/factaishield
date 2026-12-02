@@ -3748,11 +3748,12 @@ def get_sitemap_xml():
 @app.api_route("/favicon.ico", methods=["GET", "HEAD"], include_in_schema=False)
 def get_favicon():
     svg_icon = (
-        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'>"
-        "<path fill='#06b6d4' d='M256 0c4.6 0 9.2 1 13.4 2.9L457.7 82.8"
-        "c11.9 5.2 19.6 16.9 19.6 29.8C477.3 268.4 384.8 440.6 269 508.4"
-        "c-8.1 4.7-17.9 4.7-26 0C127.2 440.6 34.7 268.4 34.7 112.6"
-        "c0-12.9 7.7-24.6 19.6-29.8L242.6 2.9C246.8 1 251.4 0 256 0z'/></svg>"
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'>"
+        "<path fill='#e8a55a' d='M25 25 108 4v23L45 45c-5 2-7 5-7 10v12L19 80"
+        "V39c0-7 2-12 6-14Z'/>"
+        "<path fill='#cc785c' d='M38 59 91 43v23L61 75c-4 1-6 4-6 8v14L38 110Z'/>"
+        "<path fill='#a9583e' d='M55 84 79 76v22l-13 14c-3 3-7 3-10 0l-1-2Z'/>"
+        "</svg>"
     )
     return Response(content=svg_icon, media_type="image/svg+xml")
 ## Code mới
