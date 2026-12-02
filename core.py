@@ -3950,6 +3950,28 @@ def _media_context_types(user_content: list, media_meta: list = None) -> tuple[b
     )
 
 
+def _has_document_context(user_content: list, media_meta: list = None) -> bool:
+    if any(
+        isinstance(item, dict)
+        and str(item.get("type") or "").casefold() in {"document", "pdf"}
+        for item in (media_meta or [])
+    ):
+        return True
+    document_markers = (
+        "NỘI DUNG TỆP PDF",
+        "PDF scan/image-based",
+        "NỘI DUNG VĂN BẢN TRONG TỆP WORD",
+        "NỘI DUNG TỆP EXCEL",
+    )
+    return any(
+        isinstance(item, dict)
+        and item.get("type") == "text"
+        and any(marker.casefold() in str(item.get("text") or "").casefold()
+                for marker in document_markers)
+        for item in user_content
+    )
+
+
 def _gatekeeper_media_content(user_content: list, max_frames: int = 4) -> list:
     """Keep a small image sample for planning; defer raw audio/video to synthesis."""
     image_indices = [
@@ -4074,6 +4096,7 @@ async def gatekeeper_and_planning(
         isinstance(item, dict) and item.get("type") == "image_url"
         for item in user_content
     )
+    has_document_data = _has_document_context(user_content, media_meta)
     has_audio_data, has_video_data = _media_context_types(user_content, media_meta)
     has_audio_video_data = has_audio_data or has_video_data
     instructions = (
@@ -4091,7 +4114,10 @@ async def gatekeeper_and_planning(
         "bạo lực, sức khỏe và các chủ đề nhạy cảm khác vẫn là yêu cầu hợp lệ khi người "
         "dùng muốn xác minh sự thật. Dấu hỏi không phải dấu hiệu spam. Nếu có tệp đính "
         "kèm và mô tả ngắn, hãy phân tích tệp; nếu tệp chứa tuyên bố thực tế cần xác "
-        "minh, cho phép và tạo agent_query cho luận điểm đó. Với mệnh đề "
+        "minh, cho phép và tạo agent_query cho luận điểm đó. PDF có thể có lớp text "
+        "theo trang hoặc ảnh trang scan đã trích xuất; đọc trực tiếp các phần được "
+        "cung cấp. Với yêu cầu tóm tắt/đọc tài liệu bằng câu ngắn, cho phép phân tích "
+        "tài liệu trực tiếp và không ép tạo agent_query chung chung. Với mệnh đề "
         "thực tế, tạo agent_query ngắn, trung lập, súc tích, không chép giả định sai "
         "của người dùng; nêu chủ thể, sự kiện và thời điểm cần xác minh để Exa Agent "
         "tự tìm kiếm nhiều bước và đọc nguồn. Trả atomic_claims tối đa 6 luận điểm "
@@ -4191,8 +4217,9 @@ async def gatekeeper_and_planning(
     if not isinstance(is_checkable, bool):
         is_checkable = bool(
             plan.get("agent_query") or has_visual_media or has_audio_video_data
+            or has_document_data
         )
-    if has_visual_media or has_audio_video_data:
+    if has_visual_media or has_audio_video_data or has_document_data:
         is_checkable = True
     elif (
         request_text.strip().endswith("?")
@@ -4260,6 +4287,7 @@ async def gatekeeper_and_planning(
         and not query
         and not has_visual_media
         and not has_audio_video_data
+        and not has_document_data
     ):
         raise ValueError("Kế hoạch AI hợp lệ nhưng thiếu agent_query.")
     observation = plan.get("media_observation")
@@ -4602,6 +4630,7 @@ async def ai_engine(
                 isinstance(item, dict) and item.get("type") == "image_url"
                 for item in user_content
             )
+            has_document_data = _has_document_context(user_content, media_meta)
             has_audio_data, has_video_data = _media_context_types(user_content, media_meta)
             plan = await gatekeeper_and_planning(
                 client, model, user_content, prompt,
@@ -4634,6 +4663,7 @@ async def ai_engine(
             not plan["is_checkable"]
             and not normalized["urls"]
             and not has_visual_media
+            and not has_document_data
             and not has_audio_data
             and not has_video_data
         ):
@@ -4698,6 +4728,11 @@ async def ai_engine(
         )
         direct_audio_video_review = (
             (has_audio_data or has_video_data)
+            and not agent_query
+            and not normalized["urls"]
+        )
+        direct_document_review = (
+            has_document_data
             and not agent_query
             and not normalized["urls"]
         )
@@ -4769,12 +4804,13 @@ async def ai_engine(
         if sources_collector is not None:
             sources_collector.extend(sources)
 
-        if visual_only_review or direct_audio_video_review:
+        if visual_only_review or direct_audio_video_review or direct_document_review:
             evidence = (
                 "--- PHÂN TÍCH TRỰC TIẾP TỆP ĐÍNH KÈM ---\n"
-                "Không chạy Exa vì yêu cầu chỉ phân tích trực tiếp media, không có "
-                "sự kiện công khai cụ thể cần xác minh. Tệp gốc được gửi trong nội dung "
-                "người dùng cho mô hình đa phương thức ở bước tổng hợp."
+                "Không chạy Exa vì yêu cầu chỉ phân tích trực tiếp tài liệu/media, "
+                "không có sự kiện công khai cụ thể cần xác minh. Nội dung tài liệu và "
+                "các ảnh trang PDF scan đã trích xuất được gửi trong nội dung người dùng "
+                "cho mô hình đa phương thức ở bước tổng hợp."
             )
         else:
             evidence = _format_agent_evidence_for_model(
@@ -4807,6 +4843,13 @@ async def ai_engine(
                 "Quan sát trực tiếp ảnh và chỉ kết luận nguồn gốc tổng hợp khi có dấu "
                 "nhận diện rõ hoặc ít nhất hai bất thường độc lập, mạnh. Không đòi nguồn "
                 "web để thay thế bằng chứng thị giác; không suy đoán danh tính."
+            )
+        if direct_document_review:
+            additional_instructions += (
+                "\n\n=== CHẾ ĐỘ ĐỌC TÀI LIỆU TRỰC TIẾP ===\n"
+                "Đọc phần văn bản tài liệu và ảnh trang PDF scan được đính kèm; "
+                "trích dẫn số trang khi có nhãn [Trang N]. Không khẳng định OCR đầy đủ "
+                "nếu PDF không có lớp text hoặc không trích xuất được ảnh."
             )
         if has_audio_data or has_video_data:
             additional_instructions += (

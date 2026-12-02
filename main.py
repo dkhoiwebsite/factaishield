@@ -2492,9 +2492,21 @@ def process_uploaded_file(file_name: str, content: bytes, content_type: str) -> 
     safe_name = os.path.basename(file_name)
     ext = safe_name.split('.')[-1].lower() if '.' in safe_name else ""
     extracted_text = ""
+    pdf_mime_types = {
+        "application/pdf",
+        "application/x-pdf",
+        "application/octet-stream",
+    }
+    is_pdf_upload = (
+        ext == "pdf"
+        or content_type.strip().lower() in pdf_mime_types
+    )
 
     # IMAGE - Gemma hỗ trợ native vision - STRICT WHITELIST
-    if content_type.startswith("image/") or ext in ["jpg", "jpeg", "png", "webp", "gif", "bmp"]:
+    if not is_pdf_upload and (
+        content_type.startswith("image/")
+        or ext in ["jpg", "jpeg", "png", "webp", "gif", "bmp"]
+    ):
         mime = content_type if content_type.startswith("image/") else f"image/{ext}"
         if mime == "image/jpg":
             mime = "image/jpeg"
@@ -2510,7 +2522,10 @@ def process_uploaded_file(file_name: str, content: bytes, content_type: str) -> 
             return [], f"[Lỗi xử lý ảnh: {str(ex)}]"
 
     # VIDEO - CROSS-MODAL DECOMPOSITION PIPELINE
-    if content_type.startswith("video/") or audio_transcriber.is_video_extension(ext):
+    if not is_pdf_upload and (
+        content_type.startswith("video/")
+        or audio_transcriber.is_video_extension(ext)
+    ):
         parts: List[Any] = []
 
         keyframes = extract_video_keyframes_with_timestamps(
@@ -2627,7 +2642,10 @@ def process_uploaded_file(file_name: str, content: bytes, content_type: str) -> 
         return parts, extracted_text
 
     # AUDIO - CHUYỂN 100% SANG TEXT + ACOUSTIC PROFILE
-    if content_type.startswith("audio/") or audio_transcriber.is_audio_extension(ext):
+    if not is_pdf_upload and (
+        content_type.startswith("audio/")
+        or audio_transcriber.is_audio_extension(ext)
+    ):
         try:
             transcript, timestamped_segments, profile_text, _metrics = \
                 audio_transcriber.process_audio_input_with_timestamps(
@@ -2658,20 +2676,128 @@ def process_uploaded_file(file_name: str, content: bytes, content_type: str) -> 
 
         return [_openai_text_content(combined)], transcript
 
-    # PDF - extract text for chat-completion APIs
-    if ext == "pdf" or content_type == "application/pdf":
+    # PDF text is preferred; scan pages are sent as bounded JPEG vision inputs.
+    if is_pdf_upload:
         try:
             from pypdf import PdfReader
 
             reader = PdfReader(io.BytesIO(content))
-            pdf_text = "\n".join(page.extract_text() or "" for page in reader.pages).strip()
-            if not pdf_text:
-                pdf_text = "[PDF không chứa lớp văn bản có thể trích xuất; cần OCR để đọc tài liệu scan.]"
-            return [
+            if reader.is_encrypted:
+                try:
+                    decrypted = reader.decrypt("")
+                except Exception:
+                    decrypted = 0
+                if not decrypted:
+                    password_notice = (
+                        f"[PDF '{safe_name}' được bảo vệ bằng mật khẩu. "
+                        "Hãy tải lên bản PDF đã mở khóa để hệ thống có thể đọc nội dung.]"
+                    )
+                    return [_openai_text_content(password_notice)], password_notice
+
+            page_texts = []
+            page_image_parts = []
+            image_limit = 4
+            minimum_text_chars = 80
+            for page_number, page in enumerate(reader.pages, start=1):
+                try:
+                    page_text = (page.extract_text() or "").strip()
+                except Exception as exc:
+                    logger.warning(
+                        "Không trích xuất được text PDF %s trang %s: %s",
+                        safe_name,
+                        page_number,
+                        exc,
+                    )
+                    page_text = ""
+                if page_text:
+                    page_texts.append(f"[Trang {page_number}]\n{page_text}")
+
+            pdf_text = "\n\n".join(page_texts).strip()
+            if len(pdf_text) < minimum_text_chars:
+                from PIL import Image, ImageOps
+
+                for page_number, page in enumerate(reader.pages, start=1):
+                    if len(page_image_parts) >= image_limit:
+                        break
+                    try:
+                        embedded_images = page.images
+                    except Exception as exc:
+                        logger.warning(
+                            "Không đọc được ảnh nhúng trong PDF %s trang %s: %s",
+                            safe_name,
+                            page_number,
+                            exc,
+                        )
+                        continue
+                    for embedded_image in embedded_images:
+                        if len(page_image_parts) >= image_limit:
+                            break
+                        try:
+                            with Image.open(io.BytesIO(embedded_image.data)) as source_image:
+                                image = ImageOps.exif_transpose(source_image)
+                                image.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+                                if image.mode != "RGB":
+                                    if "A" in image.getbands():
+                                        background = Image.new("RGB", image.size, "white")
+                                        background.paste(image, mask=image.getchannel("A"))
+                                        image = background
+                                    else:
+                                        image = image.convert("RGB")
+                                image_buffer = io.BytesIO()
+                                image.save(image_buffer, format="JPEG", quality=82, optimize=True)
+                            jpeg_bytes = image_buffer.getvalue()
+                            if _is_allowed_image_mime("image/jpeg"):
+                                page_image_parts.append((
+                                    page_number,
+                                    _openai_image_content(jpeg_bytes, "image/jpeg"),
+                                ))
+                        except Exception as exc:
+                            logger.warning(
+                                "Bỏ qua ảnh PDF không hợp lệ trong %s trang %s: %s",
+                                safe_name,
+                                page_number,
+                                exc,
+                            )
+
+            parts = [
                 _openai_text_content(
-                    f"--- NỘI DUNG TỆP PDF ({safe_name}) ---\n{pdf_text}\n--- KẾT THÚC TỆP PDF ---"
+                    f"--- NỘI DUNG TỆP PDF ({safe_name}) ---\n"
+                    f"{pdf_text or '[Không có lớp văn bản PDF đọc được.]'}\n"
+                    "--- KẾT THÚC TỆP PDF ---"
                 )
-            ], pdf_text[:1500] or "[Tệp tài liệu PDF]"
+            ]
+            if page_image_parts:
+                parts.append(_openai_text_content(
+                    "[PDF scan/image-based: các ảnh trang bên dưới được trích từ PDF. "
+                    "Gemma Vision hãy đọc trực tiếp chữ, bảng và nội dung nhìn thấy; "
+                    "đối chiếu với phần văn bản trích xuất nếu có.]"
+                ))
+                for page_number, image_part in page_image_parts:
+                    parts.append(_openai_text_content(
+                        f"[Ảnh trang PDF {page_number} — đọc nội dung trực tiếp từ ảnh]"
+                    ))
+                    parts.append(image_part)
+            elif len(pdf_text) < minimum_text_chars:
+                parts.append(_openai_text_content(
+                    "[Giới hạn PDF scan: không trích xuất được đủ văn bản và cũng không "
+                    "tìm thấy ảnh nhúng có thể đọc trong PDF; nội dung này cần OCR hoặc "
+                    "bản PDF khác để phân tích đầy đủ.]"
+                ))
+
+            extracted_text = pdf_text[:1500] or (
+                f"[Tệp PDF {safe_name}; "
+                f"{len(page_image_parts)} ảnh trang đã trích xuất để phân tích thị giác.]"
+                if page_image_parts
+                else f"[Tệp PDF {safe_name}; không trích xuất được text hoặc ảnh trang.]"
+            )
+            return parts, extracted_text
+        except Exception as ex:
+            logger.exception("Lỗi xử lý PDF %s", safe_name)
+            error_text = (
+                f"[Không thể đọc PDF '{safe_name}'. Tệp có thể bị hỏng hoặc không đúng "
+                f"định dạng PDF: {ex}]"
+            )
+            return [_openai_text_content(error_text)], error_text
         except Exception as ex:
             print(f"[PDF PROCESS ERROR]: {ex}")
             return [_openai_text_content(f"[Không thể trích xuất văn bản PDF '{safe_name}': {ex}]")], "[Tệp tài liệu PDF]"

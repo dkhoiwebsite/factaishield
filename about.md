@@ -1,6 +1,6 @@
 # FACTAI SHIELD — KIỂM CHỨNG THÔNG TIN ĐA PHƯƠNG THỨC
 
-FactAI Shield là ứng dụng hỗ trợ thẩm định tuyên bố, đối chiếu nguồn web và phân tích dấu hiệu kỹ thuật trong hình ảnh, video, âm thanh. Kết quả AI có mục đích tham khảo; người dùng cần mở và tự đánh giá nguồn được dẫn trước khi đưa ra quyết định.
+FactAI Shield là ứng dụng hỗ trợ thẩm định tuyên bố, đối chiếu nguồn web và phân tích hình ảnh, video, âm thanh cùng tài liệu PDF. PDF có lớp văn bản được trích xuất theo trang; PDF scan có thể được gửi ảnh trang nhúng cho Gemma Vision đọc trực tiếp trong giới hạn ngân sách. Kết quả AI có mục đích tham khảo; người dùng cần mở và tự đánh giá nguồn được dẫn trước khi đưa ra quyết định.
 
 ## 1. Năng lực cốt lõi
 
@@ -9,8 +9,8 @@ FactAI Shield là ứng dụng hỗ trợ thẩm định tuyên bố, đối chi
 ### BENTO_FEATURE_1_DETAILS: Backend dùng exa-py Agent Runs API với output schema gọn gồm trạng thái xác minh, tóm tắt sự thật hiện hành, bối cảnh lịch sử, tối đa sáu luận điểm và giới hạn bằng chứng. Chỉ citations grounding đã kiểm chứng được chuẩn hóa và giới hạn số lượng mới chuyển sang OpenRouter, giúp tránh gửi hàng loạt text/highlights thô. Effort, timeout, trần chi phí cho chế độ auto và tên miền include/exclude có thể cấu hình. Mỗi lượt xác minh dùng thời điểm máy chủ nhận prompt; thay đổi địa giới, chức vụ, luật hoặc số liệu phải kèm trạng thái trước đây và ngày hiệu lực khi tìm được.
 
 ### BENTO_FEATURE_2_TITLE: Phân tích dữ liệu đa phương thức
-### BENTO_FEATURE_2_SUMMARY: Tiếp nhận văn bản, ảnh, video, âm thanh và một số tài liệu để hỗ trợ đối chiếu.
-### BENTO_FEATURE_2_DETAILS: Ảnh được chuẩn hóa hướng EXIF, thu nhỏ trước khi gửi mô hình thị giác; video được biểu diễn bằng 16–32 keyframe có timestamp lấy mẫu đều, đồng thời tách track audio thành WAV 16 kHz mono theo thứ tự FFmpeg CLI, PyAV rồi pydub. Transcript và acoustic profile được tạo cục bộ, ưu tiên giữ trong ngân sách context dành cho media. Whisper tự nhận diện ngôn ngữ và nới VAD khi cấu hình ban đầu không nhận ra lời nói dù tín hiệu có giọng. Gemma phân tích dữ liệu đã trích xuất, không nghe trực tiếp audio. Keyframe không bao phủ từng frame và phân tích AI không thay thế giám định chuyên môn.
+### BENTO_FEATURE_2_SUMMARY: Tiếp nhận văn bản, ảnh, video, âm thanh và PDF để hỗ trợ đối chiếu.
+### BENTO_FEATURE_2_DETAILS: Ảnh được chuẩn hóa hướng EXIF, thu nhỏ trước khi gửi mô hình thị giác; video được biểu diễn bằng 16–32 keyframe có timestamp lấy mẫu đều, đồng thời tách track audio thành WAV 16 kHz mono theo thứ tự FFmpeg CLI, PyAV rồi pydub. PDF có lớp text được trích xuất theo trang và giữ nhãn [Trang N]. Nếu văn bản PDF rỗng hoặc quá ít, tối đa bốn ảnh nhúng từ các trang được chuẩn hóa JPEG và gửi cho Gemma Vision đọc trực tiếp; PDF được mã hóa bằng mật khẩu không rỗng cần được mở khóa trước. Ảnh scan không có lớp text hoặc ảnh nhúng trích xuất được vẫn cần OCR/bản tài liệu khác. Transcript và acoustic profile được tạo cục bộ, ưu tiên giữ trong ngân sách context dành cho media. Whisper tự nhận diện ngôn ngữ và nới VAD khi cấu hình ban đầu không nhận ra lời nói dù tín hiệu có giọng. Gemma phân tích dữ liệu đã trích xuất, không nghe trực tiếp audio. Keyframe không bao phủ từng frame và phân tích AI không thay thế giám định chuyên môn.
 
 ### BENTO_FEATURE_3_TITLE: Dấu vết toàn vẹn báo cáo
 ### BENTO_FEATURE_3_SUMMARY: Tạo mã SHA-256 cho báo cáo và cung cấp API kiểm tra lại mã băm.
@@ -24,7 +24,7 @@ Kết quả Agent và grounding phụ thuộc nguồn Exa tìm được; nội d
 
 ### Bước 1: Tiếp nhận dữ liệu
 
-Nhận câu hỏi, URL và tệp do người dùng cung cấp; tiền xử lý văn bản, ảnh và tài liệu. Video được tách thành keyframe cùng transcript/profil âm học nếu có track audio; nếu video không có audio, trạng thái đó được phân biệt với lỗi giải mã.
+Nhận câu hỏi, URL và tệp do người dùng cung cấp; tiền xử lý văn bản, ảnh và tài liệu. PDF được đọc theo từng trang; khi lớp văn bản quá ít, ảnh trang nhúng được trích xuất và gửi Gemma Vision trong giới hạn hỗ trợ. Video được tách thành keyframe cùng transcript/profile âm học nếu có track audio; nếu video không có audio, trạng thái đó được phân biệt với lỗi giải mã.
 
 ### Bước 2: Lập kế hoạch kiểm chứng
 

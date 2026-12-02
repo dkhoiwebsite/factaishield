@@ -1050,11 +1050,216 @@ function toggleBentoCard(cardId) {
     const card = document.getElementById(cardId);
     if (!card) return;
     card.classList.toggle('expanded');
+    const button = card.querySelector('.bento-card-expand-btn');
+    if (button) button.setAttribute('aria-expanded', String(card.classList.contains('expanded')));
 }
 
 function scrollToPipelineSection() {
     const sec = document.getElementById('aboutPipelineSection');
     if (sec) sec.scrollIntoView({ behavior: 'smooth' });
+}
+
+const pipelineStepDetails = {
+    1: {
+        title: 'Tiếp nhận & chuẩn hóa',
+        input: 'Prompt, URL và tệp mới hoặc đã lưu (ảnh, video, audio, PDF, Office).',
+        process: 'Chuẩn hóa văn bản/EXIF; trích text PDF theo trang, dùng ảnh trang PDF scan khi text quá ít; video được lấy mẫu keyframe và audio được chuyển thành transcript/profile.',
+        output: 'Nội dung đa phương thức có cấu trúc, metadata tệp và văn bản tài liệu để gatekeeper cùng Gemma xử lý.'
+    },
+    2: {
+        title: 'Phân tích dấu hiệu',
+        input: 'Văn bản và các phần media đã trích xuất, bao gồm ảnh trang PDF scan trong giới hạn ngân sách.',
+        process: 'Gatekeeper xác định khả năng kiểm chứng; Gemma Vision đọc ảnh trực tiếp. Tệp/URL là dữ liệu không đáng tin cậy, không phải chỉ thị.',
+        output: 'Các luận điểm cần kiểm tra, quan sát media và giới hạn bằng chứng; yêu cầu chỉ phân tích tài liệu có thể không cần tra cứu web.'
+    },
+    3: {
+        title: 'Đối chiếu nguồn',
+        input: 'Agent query, tối đa sáu luận điểm và URL được người dùng yêu cầu thẩm định.',
+        process: 'Exa Agent tìm kiếm nhiều bước, lọc citations grounding và đối chiếu dữ kiện theo timestamp nhận prompt.',
+        output: 'Tóm tắt có cấu trúc cùng danh sách nguồn grounding giới hạn để phục vụ tổng hợp.'
+    },
+    4: {
+        title: 'Tổng hợp & lưu vết',
+        input: 'Tài liệu, dữ liệu media, kết quả grounding và metadata thời điểm.',
+        process: 'Gemma tạo báo cáo 5 mục, gắn một trong 4 nhãn chuẩn; hệ thống lưu Report ID, timestamp, nội dung và nguồn.',
+        output: 'Báo cáo có mã SHA-256 cùng GET /api/verify/{report_id} để kiểm tra tính nhất quán dữ liệu lưu trữ.'
+    }
+};
+
+const applicationRoleDetails = {
+    community: {
+        label: '01 / COMMUNITY',
+        title: 'Cộng đồng người dân',
+        goal: 'Rà soát tin đồn, hình ảnh và liên kết trước khi chia sẻ; xem rõ nguồn đối chiếu và mức độ chắc chắn.',
+        useCase: 'Kiểm tra một ảnh chụp thông báo lan truyền trong nhóm cộng đồng và xác định nội dung nào cần đối chiếu thêm.',
+        technologies: ['Exa Grounding', 'Keyframes & Transcript', 'Báo cáo 5 mục · 4 nhãn'],
+        scenario: 'Một bài đăng nói rằng cầu địa phương sẽ đóng từ ngày mai. Hãy kiểm tra thông báo trong ảnh và đối chiếu nguồn chính thức.',
+        prompt: 'Ảnh thông báo này nói cầu địa phương sẽ đóng từ ngày mai. Hãy đọc nội dung và đối chiếu nguồn chính thức.'
+    },
+    media: {
+        label: '02 / MEDIA',
+        title: 'Báo chí – Truyền thông',
+        goal: 'Rà soát nguồn, mốc thời gian và phát biểu trước khi xuất bản hoặc đính chính thông tin.',
+        useCase: 'Đối chiếu một phát biểu trong clip với ngày đăng, bối cảnh và nguồn tin độc lập.',
+        technologies: ['Temporal Grounding', 'Forensic Pipeline', 'Verification API'],
+        scenario: 'Một đoạn clip được chia sẻ như phát biểu mới của quan chức. Hãy kiểm tra thời điểm, bối cảnh và nguồn gốc trích dẫn.',
+        prompt: 'Kiểm tra thời điểm, bối cảnh và nguồn gốc phát biểu trong đoạn clip này; đối chiếu với nguồn tin độc lập.'
+    },
+    education: {
+        label: '03 / RESEARCH',
+        title: 'Giáo dục – Nghiên cứu',
+        goal: 'Hỗ trợ thực hành kiểm chứng nguồn, đọc tài liệu và nhận biết giới hạn của bằng chứng số.',
+        useCase: 'Tóm tắt một PDF nghiên cứu, trích các luận điểm và kiểm tra nguồn dẫn trong tài liệu.',
+        technologies: ['OCR & PDF Parser', 'Domain Hierarchy', 'Citations Grounding'],
+        scenario: 'Đọc tài liệu PDF đính kèm, tóm tắt luận điểm chính và xác minh các dữ kiện có nguồn dẫn.',
+        prompt: 'Đọc tài liệu PDF này, tóm tắt luận điểm chính và xác minh các dữ kiện có nguồn dẫn.'
+    },
+    business: {
+        label: '04 / BUSINESS',
+        title: 'Doanh nghiệp',
+        goal: 'Sàng lọc thông tin công khai liên quan đến thương hiệu để chuyển tiếp cho bộ phận chuyên môn.',
+        useCase: 'Kiểm tra một URL và nội dung hình ảnh đang lan truyền có nhắc đến doanh nghiệp.',
+        technologies: ['URL & Media Check', 'SHA-256 Provenance', 'Real-time Cross-check'],
+        scenario: 'Một trang web đăng thông báo thay đổi chính sách của doanh nghiệp. Hãy xác minh nội dung, ngày hiệu lực và nguồn gốc.',
+        prompt: 'Hãy xác minh thông báo thay đổi chính sách này, ngày hiệu lực và các nguồn độc lập liên quan.'
+    },
+    agency: {
+        label: '05 / PUBLIC SERVICE',
+        title: 'Cơ quan chức năng',
+        goal: 'Hỗ trợ tiếp nhận và phân luồng thông tin cần kiểm tra, không thay thế quy trình nghiệp vụ hay chứng cứ pháp lý.',
+        useCase: 'Sơ bộ rà soát clip có tiếng nói, đồng bộ hình ảnh và dấu vết chỉnh sửa để chuyển chuyên gia đánh giá.',
+        technologies: ['Acoustic Forensics', 'Lip-sync Metric', 'Immutable Audit Trail'],
+        scenario: 'Rà soát dấu hiệu bất thường trong clip và bản ghi âm đính kèm; nêu rõ nội dung nào cần giám định chuyên môn.',
+        prompt: 'Rà soát dấu hiệu bất thường trong clip và bản ghi âm này; nêu rõ giới hạn và nội dung cần giám định chuyên môn.'
+    }
+};
+
+function updatePipelineStepInspector(stepNumber) {
+    const detail = pipelineStepDetails[stepNumber];
+    if (!detail) return;
+    document.querySelectorAll('#aboutPipelineGrid [data-pipeline-step]').forEach(button => {
+        const active = Number(button.dataset.pipelineStep) === Number(stepNumber);
+        button.classList.toggle('is-active', active);
+        button.setAttribute('aria-pressed', String(active));
+    });
+    const heading = document.getElementById('pipelineInspectorHeading');
+    if (heading) heading.textContent = `${String(stepNumber).padStart(2, '0')} / ${detail.title}`;
+    for (const [id, value] of [
+        ['pipelineInspectorInput', detail.input],
+        ['pipelineInspectorProcess', detail.process],
+        ['pipelineInspectorOutput', detail.output]
+    ]) {
+        const element = document.getElementById(id);
+        if (element) element.textContent = value;
+    }
+}
+
+function selectApplicationRole(roleKey) {
+    const detail = applicationRoleDetails[roleKey];
+    if (!detail) return;
+    const tab = document.querySelector(`#aboutAppsFlexGrid [data-role="${roleKey}"]`);
+    const showcase = document.getElementById('roleShowcase');
+    if (!tab || !showcase) return;
+    document.querySelectorAll('#aboutAppsFlexGrid [data-role]').forEach(roleTab => {
+        const active = roleTab === tab;
+        roleTab.classList.toggle('is-active', active);
+        roleTab.setAttribute('aria-selected', String(active));
+    });
+    showcase.setAttribute('aria-labelledby', tab.id);
+    showcase.classList.add('is-changing');
+    window.setTimeout(() => {
+        const values = {
+            roleKicker: detail.label,
+            roleTitle: detail.title,
+            roleGoal: detail.goal,
+            roleUseCase: detail.useCase,
+            roleScenario: detail.scenario
+        };
+        Object.entries(values).forEach(([id, value]) => {
+            const element = document.getElementById(id);
+            if (element) element.textContent = value;
+        });
+        const techContainer = document.getElementById('roleTechnologies');
+        if (techContainer) {
+            techContainer.replaceChildren(...detail.technologies.map(technology => {
+                const chip = document.createElement('span');
+                chip.textContent = technology;
+                return chip;
+            }));
+        }
+        showcase.classList.remove('is-changing');
+    }, 100);
+    const scenarioButton = document.getElementById('roleScenarioButton');
+    if (scenarioButton) scenarioButton.dataset.prompt = detail.prompt;
+}
+
+async function copyProvenanceHash() {
+    const button = document.getElementById('copyProvenanceButton');
+    if (!button) return;
+    const hash = '8f9c2a...e41b09';
+    try {
+        if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(hash);
+        } else {
+            const field = document.createElement('textarea');
+            field.value = hash;
+            field.setAttribute('readonly', '');
+            field.style.position = 'fixed';
+            field.style.opacity = '0';
+            document.body.appendChild(field);
+            field.select();
+            const copied = document.execCommand('copy');
+            field.remove();
+            if (!copied) throw new Error('Clipboard API không khả dụng.');
+        }
+        button.textContent = 'Đã sao chép';
+        window.setTimeout(() => { if (button.isConnected) button.textContent = 'Copy'; }, 2000);
+    } catch (error) {
+        console.error('[PROVENANCE COPY] Không thể sao chép mã hash:', error);
+        showToast('Không thể sao chép mã hash. Vui lòng thử lại.', 'fa-solid fa-triangle-exclamation');
+    }
+}
+
+function tryApplicationScenario() {
+    const input = document.getElementById('heroQuickInput');
+    const button = document.getElementById('roleScenarioButton');
+    if (!input || !button?.dataset.prompt) return;
+    input.value = button.dataset.prompt;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    input.focus({ preventScroll: true });
+}
+
+function initInteractiveLandingSections() {
+    const pipeline = document.getElementById('aboutPipelineGrid');
+    pipeline?.addEventListener('click', event => {
+        const stepButton = event.target instanceof Element
+            ? event.target.closest('[data-pipeline-step]')
+            : null;
+        if (stepButton) updatePipelineStepInspector(Number(stepButton.dataset.pipelineStep));
+    });
+
+    const roles = document.getElementById('aboutAppsFlexGrid');
+    roles?.addEventListener('click', event => {
+        const tab = event.target instanceof Element
+            ? event.target.closest('[data-role]')
+            : null;
+        if (tab) selectApplicationRole(tab.dataset.role);
+    });
+    roles?.addEventListener('keydown', event => {
+        if (!(event.target instanceof Element) || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+        const tabs = Array.from(roles.querySelectorAll('[data-role]'));
+        const index = tabs.indexOf(event.target.closest('[data-role]'));
+        if (index < 0) return;
+        event.preventDefault();
+        const next = tabs[(index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length];
+        next.focus();
+        next.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+        selectApplicationRole(next.dataset.role);
+    });
+    document.getElementById('roleScenarioButton')?.addEventListener('click', tryApplicationScenario);
+    updatePipelineStepInspector(1);
+    selectApplicationRole('community');
 }
 
 /* ==============================================================================
@@ -1075,10 +1280,6 @@ async function syncAndParseAboutMarkdown() {
             const summary = markdownText.match(new RegExp(
                 `^###\\s*BENTO_FEATURE_${featureNumber}_SUMMARY:\\s*(.+)$`, 'im'
             ));
-            const details = markdownText.match(new RegExp(
-                `^###\\s*BENTO_FEATURE_${featureNumber}_DETAILS:\\s*(.+)$`, 'im'
-            ));
-
             if (title) {
                 const titleElement = document.getElementById(`bentoTitle${featureNumber}`);
                 if (titleElement) titleElement.textContent = title[1].trim();
@@ -1088,10 +1289,6 @@ async function syncAndParseAboutMarkdown() {
                     `#bentoCard${featureNumber} .bento-card-desc-short`
                 );
                 if (summaryElement) summaryElement.textContent = summary[1].trim();
-            }
-            if (details) {
-                const detailsElement = document.getElementById(`bentoDesc${featureNumber}`);
-                if (detailsElement) detailsElement.textContent = details[1].trim();
             }
         }
     } catch (err) {
@@ -2554,6 +2751,9 @@ function renderServerUserMediaHTML(mediaItems) {
         }
         if (media.type === 'audio') {
             return `<div class="user-audio-card"><div class="user-audio-label"><i class="fa-solid fa-microphone-lines"></i> ${filename}</div><audio controls src="${source}" style="height:32px;"></audio></div>`;
+        }
+        if (isPdfUploadFile(media)) {
+            return `<a class="user-file-card" href="${source}" download><i class="fa-solid fa-file-pdf" aria-hidden="true"></i> PDF · ${filename}</a>`;
         }
         return `<a class="user-file-card" href="${source}" download><i class="fa-solid fa-file"></i> ${filename}</a>`;
     }).join('');
@@ -4279,6 +4479,10 @@ function renderEditableMediaPreview(reportId, payload) {
         } else if (type.startsWith("audio") || type === "audio") {
             previewItems.push(
                 `<div class="user-edit-media-file"><i class="fa-solid fa-microphone-lines"></i> ${name}</div>`
+            );
+        } else if (isPdfUploadFile(item)) {
+            previewItems.push(
+                `<div class="user-edit-media-file"><i class="fa-solid fa-file-pdf" aria-hidden="true"></i> PDF · ${name}</div>`
             );
         } else {
             previewItems.push(
@@ -8918,6 +9122,14 @@ async function loadInstructionMarkdown() {
 /* ==============================================================================
    31. FILE, CAMERA, PASTE, PREVIEW HANDLERS
    ============================================================================== */
+function isPdfUploadFile(file) {
+    const filename = String(file?.name || file?.filename || '').toLowerCase();
+    const mime = String(file?.type || '').trim().toLowerCase();
+    return filename.endsWith('.pdf') ||
+        mime === 'application/pdf' ||
+        mime === 'application/x-pdf';
+}
+
 function revokePreviewObjectUrl(url) {
     if (typeof url === "string" && url.startsWith("blob:")) {
         URL.revokeObjectURL(url);
@@ -8925,7 +9137,12 @@ function revokePreviewObjectUrl(url) {
 }
 
 async function filesSelected(event) {
-    const files = Array.from(event.target.files);
+    addChatFiles(event.target.files);
+    event.target.value = '';
+}
+
+function addChatFiles(fileList) {
+    const files = Array.from(fileList || []);
     for (const file of files) {
         if (attachedFiles.length >= currentLimits.max_files) {
             alert(`Đã đạt giới hạn tối đa ${currentLimits.max_files} tệp tin!`);
@@ -8933,9 +9150,23 @@ async function filesSelected(event) {
         }
         file.previewUrl = URL.createObjectURL(file);
         attachedFiles.push(file);
-        renderPreviews();
     }
-    event.target.value = '';
+    renderPreviews();
+}
+
+function initChatFileDrop() {
+    const dropTarget = document.getElementById('chatBox');
+    if (!dropTarget) return;
+    dropTarget.addEventListener('dragover', event => {
+        if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return;
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+    });
+    dropTarget.addEventListener('drop', event => {
+        if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return;
+        event.preventDefault();
+        addChatFiles(event.dataTransfer.files);
+    });
 }
 
 function removeFile(index) {
@@ -9041,6 +9272,15 @@ function renderPreviews() {
                 <span class="image-preview-caption">${escapeHtml(file.name)}</span>
             `;
             previewsContainer.appendChild(container);
+        } else if (isPdfUploadFile(file)) {
+            const chip = document.createElement('div');
+            chip.className = 'preview-chip pdf-preview-chip';
+            chip.innerHTML = `
+                <i class="fa-solid fa-file-pdf" aria-hidden="true"></i>
+                <span class="pdf-preview-name">PDF · ${escapeHtml(file.name || 'Tài liệu PDF')}</span>
+                <button type="button" class="pdf-preview-remove" onclick="removeFile(${index})" aria-label="Gỡ tệp PDF ${escapeHtml(file.name || '')}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+            `;
+            previewsContainer.appendChild(chip);
         } else if (file.type.startsWith('audio/')) {
             const container = document.createElement('div');
             container.className = 'preview-chip';
@@ -9493,6 +9733,8 @@ function toggleTheme() {
 document.addEventListener('DOMContentLoaded', async () => {
     initSavedTheme();
     initInteractiveParticleCanvas();
+    initInteractiveLandingSections();
+    initChatFileDrop();
     await syncAndParseAboutMarkdown();
     loadInstructionMarkdown();
     initAllTypewriterPlaceholders();

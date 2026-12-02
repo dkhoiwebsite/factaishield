@@ -7,7 +7,8 @@ FactAI Shield hỗ trợ thẩm định tuyên bố và đối chiếu dữ li�
 - **Văn bản và URL:** Nhập mệnh đề cần kiểm chứng hoặc dán đường dẫn bài viết.
 - **Hình ảnh:** Tải tệp, chụp bằng camera hoặc dán ảnh từ clipboard khi giao diện hỗ trợ.
 - **Video và âm thanh:** Đính kèm video hoặc âm thanh WAV/MP3 (giới hạn media 25 MB). Ứng dụng trích 16–32 keyframe có timestamp trải đều toàn video; nếu có track audio, backend lần lượt thử FFmpeg CLI, PyAV rồi pydub để tạo WAV 16 kHz mono, sau đó tạo transcript có timestamp và acoustic profile. Whisper thử ngôn ngữ cấu hình trước rồi tự nhận diện/nới VAD nếu có tín hiệu giọng nói nhưng transcript rỗng. Model Gemma phân tích dữ liệu đã trích xuất chứ không nghe trực tiếp audio. Video không có track audio được phân biệt với lỗi giải mã. Lấy mẫu có thể bỏ lỡ sự kiện rất ngắn giữa các frame. Cân nhắc quyền riêng tư trước khi tải dữ liệu lên dịch vụ AI.
-- **Tài liệu:** Có thể gửi một số định dạng tài liệu văn phòng/PDF được backend hỗ trợ; tệp scan không có lớp văn bản có thể không trích xuất được đầy đủ.
+- **Tài liệu PDF:** PDF có lớp văn bản được trích xuất theo từng trang, kèm nhãn `[Trang 1]`, `[Trang 2]`... Nếu văn bản trích xuất rỗng hoặc quá ít (thường là PDF scan), hệ thống thử lấy tối đa 4 ảnh nhúng từ các trang, chuẩn hóa sang JPEG và gửi cho Gemma Vision đọc trực tiếp. Việc đọc ảnh scan phụ thuộc ảnh có thể trích xuất và ngân sách context; nếu không có lớp text lẫn ảnh nhúng phù hợp, hệ thống sẽ thông báo giới hạn và cần OCR/bản PDF khác. PDF được bảo vệ bằng mật khẩu không rỗng cần được mở khóa trước khi tải lên. Hỗ trợ này không bảo đảm OCR hoàn chỉnh.
+- **Tài liệu khác:** Có thể gửi một số định dạng tài liệu văn phòng được backend hỗ trợ.
 
 ## 2. Cấu hình OpenRouter và Exa
 

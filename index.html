@@ -6034,6 +6034,418 @@
                 backdrop-filter: none !important;
             }
         }
+        /* Responsive editorial sections; all styling stays inside the landing poster. */
+        #digitalPoster .studio-showcase-section,
+        #digitalPoster #aboutPipelineSection,
+        #digitalPoster #aboutApplicationsSection {
+            width: 100%;
+            min-width: 0;
+            overflow-x: clip;
+            color: var(--text-primary);
+            font-family: "DM Sans", sans-serif;
+        }
+        #digitalPoster .studio-showcase-section { display: flex; flex-direction: column; gap: 20px; }
+        #digitalPoster .studio-section-header,
+        #digitalPoster .pipeline-header,
+        #digitalPoster .about-apps-header { min-width: 0; align-items: flex-start; }
+        #digitalPoster .studio-section-header { justify-content: flex-start; padding: 0; }
+        #digitalPoster .cap-section-heading { display: grid; gap: 10px; min-width: 0; }
+        #digitalPoster .cap-eyebrow,
+        #digitalPoster .cap-mono,
+        #digitalPoster .cap-index,
+        #digitalPoster .apps-role-kicker {
+            color: var(--accent-cyan);
+            font: 600 0.68rem/1.4 "JetBrains Mono", monospace;
+            letter-spacing: 0.08em;
+        }
+        #digitalPoster .studio-section-title,
+        #digitalPoster .pipeline-title h2,
+        #digitalPoster .about-apps-title h2 {
+            min-width: 0;
+            color: var(--text-primary);
+            font: 500 clamp(1.7rem, 3.2vw, 2.45rem)/1.08 "EB Garamond", serif;
+            overflow-wrap: anywhere;
+        }
+        #digitalPoster .studio-section-title { display: flex; align-items: center; gap: 10px; }
+        #digitalPoster .studio-section-title > i,
+        #digitalPoster .pipeline-title > i,
+        #digitalPoster .about-apps-title > i { flex: 0 0 auto; color: var(--accent-cyan); font-size: 0.75em; }
+        #digitalPoster .cap-section-intro {
+            max-width: 760px;
+            color: var(--text-secondary);
+            font: 400 0.94rem/1.65 "DM Sans", sans-serif;
+            overflow-wrap: anywhere;
+        }
+        #digitalPoster #bentoFeaturesRow {
+            display: grid !important;
+            grid-template-columns: minmax(0, 1fr);
+            gap: 20px;
+            width: 100%;
+            min-width: 0;
+            overflow: visible;
+        }
+        #digitalPoster #bentoFeaturesRow > .bento-card {
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+            width: auto;
+            min-width: 0;
+            padding: clamp(18px, 2.2vw, 28px);
+            overflow: hidden;
+            border: 1px solid var(--border);
+            border-radius: 18px;
+            background: var(--bg-card);
+            box-shadow: none;
+            font-family: "DM Sans", sans-serif;
+        }
+        #digitalPoster .cap-card-heading { display: flex; align-items: center; gap: 12px; min-height: 44px; }
+        #digitalPoster .bento-card-icon-badge {
+            display: grid;
+            place-items: center;
+            width: 42px;
+            height: 42px;
+            flex: 0 0 42px;
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            background: var(--bg-surface);
+            color: var(--accent-cyan);
+        }
+        #digitalPoster .bento-card-icon-badge .ui-icon { width: 22px; height: 22px; }
+        #digitalPoster .cap-card-heading .bento-card-expand-btn {
+            margin-left: auto;
+            min-width: 44px;
+            min-height: 44px;
+            padding: 8px 12px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            border: 1px solid var(--border);
+            border-radius: 9px;
+            background: var(--bg-surface);
+            color: var(--text-secondary);
+            font: 600 0.76rem/1.3 "DM Sans", sans-serif;
+            cursor: pointer;
+        }
+        #digitalPoster .cap-card-heading .bento-card-expand-btn:hover,
+        #digitalPoster .cap-provenance-toggle:hover { border-color: var(--border-highlight); color: var(--accent-cyan); }
+        #digitalPoster .bento-card-title {
+            color: var(--text-primary);
+            font: 500 clamp(1.35rem, 2vw, 1.8rem)/1.15 "EB Garamond", serif;
+            overflow-wrap: anywhere;
+        }
+        #digitalPoster .bento-card-desc-short {
+            max-width: 62ch;
+            color: var(--text-secondary);
+            font: 400 0.88rem/1.6 "DM Sans", sans-serif;
+            overflow-wrap: anywhere;
+        }
+        #digitalPoster .cap-citation-preview,
+        #digitalPoster .cap-multimodal-preview,
+        #digitalPoster .cap-receipt {
+            min-width: 0;
+            padding: 15px;
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            background: var(--bg-surface);
+        }
+        #digitalPoster .cap-preview-top,
+        #digitalPoster .cap-receipt-head,
+        #digitalPoster .cap-hash-line,
+        #digitalPoster .cap-verify-line {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            min-width: 0;
+        }
+        #digitalPoster .cap-verified,
+        #digitalPoster .cap-receipt-seal {
+            color: var(--accent-emerald);
+            font: 600 0.62rem/1.4 "JetBrains Mono", monospace;
+            text-align: right;
+        }
+        #digitalPoster .cap-citation-preview > p {
+            margin: 14px 0;
+            color: var(--text-primary);
+            font: 500 1rem/1.45 "EB Garamond", serif;
+            overflow-wrap: anywhere;
+        }
+        #digitalPoster .cap-source-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+        #digitalPoster .cap-source-list > span {
+            display: grid;
+            grid-template-columns: auto minmax(0, 1fr);
+            gap: 3px 6px;
+            min-width: 0;
+            padding: 9px;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            background: var(--bg-card);
+        }
+        #digitalPoster .cap-source-list b { grid-row: span 2; color: var(--accent-emerald); }
+        #digitalPoster .cap-source-list strong {
+            min-width: 0;
+            color: var(--text-primary);
+            font: 600 0.67rem/1.35 "JetBrains Mono", monospace;
+            overflow-wrap: anywhere;
+        }
+        #digitalPoster .cap-source-list small { color: var(--text-muted); font: 400 0.65rem/1.4 "DM Sans", sans-serif; }
+        #digitalPoster .bento-card-body-collapse { display: none; max-height: none; opacity: 1; overflow: visible; }
+        #digitalPoster .bento-card.expanded .bento-card-body-collapse { display: block; }
+        #digitalPoster .cap-detail-list { display: grid; gap: 10px; }
+        #digitalPoster .cap-detail-list p {
+            display: grid;
+            grid-template-columns: minmax(125px, 0.7fr) minmax(0, 1.8fr);
+            align-items: start;
+            gap: 9px 14px;
+            margin: 0;
+            padding-top: 10px;
+            border-top: 1px solid var(--border);
+            color: var(--text-secondary);
+            font: 400 0.82rem/1.55 "DM Sans", sans-serif;
+            overflow-wrap: anywhere;
+        }
+        #digitalPoster .cap-detail-list p > b { color: var(--text-primary); }
+        #digitalPoster .cap-kv {
+            justify-self: start;
+            padding: 3px 8px;
+            border: 1px solid var(--border-highlight);
+            border-radius: 6px;
+            color: var(--accent-cyan);
+            font: 500 0.72rem/1.5 "JetBrains Mono", monospace;
+        }
+        #digitalPoster .cap-multimodal-preview { display: grid; gap: 9px; }
+        #digitalPoster .cap-media-row {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
+            min-width: 0;
+            padding: 8px 0;
+            border-bottom: 1px solid var(--border);
+        }
+        #digitalPoster .cap-media-row:last-child { border-bottom: 0; }
+        #digitalPoster .cap-media-label {
+            flex: 0 0 112px;
+            color: var(--text-secondary);
+            font: 600 0.68rem/1.4 "JetBrains Mono", monospace;
+        }
+        #digitalPoster .cap-exif,
+        #digitalPoster .cap-mini-badge {
+            padding: 4px 7px;
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            background: var(--bg-card);
+            color: var(--accent-indigo);
+            font: 500 0.62rem/1.35 "JetBrains Mono", monospace;
+        }
+        #digitalPoster .cap-image-thumb { width: 54px; height: 36px; fill: none; stroke: var(--accent-cyan); stroke-width: 1.4; }
+        #digitalPoster .cap-frame-strip { display: flex; flex: 1 1 170px; min-width: 0; gap: 4px; }
+        #digitalPoster .cap-frame-strip i {
+            display: grid;
+            place-items: center;
+            min-width: 0;
+            height: 30px;
+            flex: 1;
+            border: 1px solid var(--border-highlight);
+            border-radius: 4px;
+            background: var(--bg-card-hover);
+            color: var(--text-secondary);
+            font: 500 0.55rem/1 "JetBrains Mono", monospace;
+            font-style: normal;
+        }
+        #digitalPoster .cap-video-row > small { color: var(--text-muted); font: 500 0.62rem "JetBrains Mono", monospace; }
+        #digitalPoster .cap-waveform { width: min(100%, 120px); height: 24px; fill: none; stroke: var(--accent-cyan); stroke-width: 1.5; stroke-linecap: round; }
+        #digitalPoster .cap-provenance-card { display: grid !important; grid-template-columns: minmax(0, 1fr); align-items: center; gap: 24px !important; }
+        #digitalPoster .cap-provenance-copy { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; min-width: 0; }
+        #digitalPoster .cap-provenance-copy .cap-card-heading { width: 100%; }
+        #digitalPoster .cap-provenance-toggle {
+            min-height: 44px;
+            padding: 8px 12px;
+            border: 1px solid var(--border);
+            border-radius: 9px;
+            background: var(--bg-surface);
+            color: var(--text-secondary);
+            font: 600 0.76rem/1.3 "DM Sans", sans-serif;
+            cursor: pointer;
+        }
+        #digitalPoster .cap-receipt { display: grid; gap: 14px; }
+        #digitalPoster .cap-hash-line { justify-content: flex-start; flex-wrap: wrap; }
+        #digitalPoster .cap-hash-line code,
+        #digitalPoster .cap-verify-line code {
+            min-width: 0;
+            color: var(--text-primary);
+            font: 500 clamp(0.65rem, 1.2vw, 0.82rem)/1.5 "JetBrains Mono", monospace;
+            overflow-wrap: anywhere;
+        }
+        #digitalPoster .cap-copy-button {
+            min-width: 64px;
+            min-height: 44px;
+            padding: 7px 12px;
+            border: 1px solid var(--border-highlight);
+            border-radius: 8px;
+            background: var(--bg-card);
+            color: var(--accent-cyan);
+            font: 600 0.75rem "DM Sans", sans-serif;
+            cursor: pointer;
+        }
+        #digitalPoster .cap-hash-flow { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+        #digitalPoster .cap-hash-flow span {
+            padding: 6px 8px;
+            border: 1px solid var(--border-indigo);
+            border-radius: 7px;
+            background: var(--bg-card);
+            color: var(--text-secondary);
+            font: 500 0.63rem/1.4 "JetBrains Mono", monospace;
+            overflow-wrap: anywhere;
+        }
+        #digitalPoster .cap-hash-flow b { color: var(--accent-indigo); }
+        #digitalPoster .cap-verify-line { flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--border); }
+        #digitalPoster .cap-verify-line > span { color: var(--accent-emerald); font: 600 0.68rem/1.5 "JetBrains Mono", monospace; }
+        #digitalPoster .cap-receipt > small { color: var(--text-muted); font: 400 0.72rem/1.55 "DM Sans", sans-serif; }
+
+        #digitalPoster #aboutPipelineSection { display: flex; flex-direction: column; gap: 20px; padding: clamp(18px, 3vw, 30px); border: 1px solid var(--border); border-radius: 18px; background: var(--bg-card); }
+        #digitalPoster .pipeline-header { display: flex; justify-content: space-between; gap: 16px; }
+        #digitalPoster .pipeline-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
+        #digitalPoster .pipeline-subtitle-badge { display: inline-flex; align-items: center; gap: 9px; min-height: 36px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 99px; color: var(--text-secondary); font: 500 0.64rem/1.3 "JetBrains Mono", monospace; text-align: center; }
+        #digitalPoster .pipeline-live-dot { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; background: var(--accent-emerald); box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent-emerald) 35%, transparent); animation: pipeline-live-pulse 2s ease-out infinite; }
+        @keyframes pipeline-live-pulse { 70% { box-shadow: 0 0 0 7px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+        #digitalPoster #aboutPipelineGrid { display: grid; grid-template-columns: minmax(0, 1fr); align-items: stretch; gap: 14px; min-width: 0; }
+        #digitalPoster .pipeline-step-item {
+            position: relative;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 13px;
+            width: 100%;
+            height: 100%;
+            min-height: 280px;
+            min-width: 0;
+            padding: 18px;
+            border: 1px solid var(--border);
+            border-radius: 13px;
+            background: var(--bg-surface);
+            color: var(--text-primary);
+            text-align: left;
+            cursor: pointer;
+            transition: border-color 180ms ease, background 180ms ease, transform 180ms ease;
+        }
+        #digitalPoster .pipeline-step-item:hover,
+        #digitalPoster .pipeline-step-item.is-active { border-color: var(--border-highlight); background: var(--bg-card-hover); }
+        #digitalPoster .pipeline-step-item:focus-visible,
+        #digitalPoster .apps-role-tab:focus-visible,
+        #digitalPoster .cap-copy-button:focus-visible,
+        #digitalPoster .apps-scenario-cta:focus-visible { outline: 2px solid var(--accent-cyan); outline-offset: 3px; }
+        #digitalPoster .pipeline-step-node { display: grid; place-items: center; width: 40px; height: 40px; border: 1px solid var(--border-highlight); border-radius: 10px; color: var(--accent-cyan); font: 600 0.78rem "JetBrains Mono", monospace; }
+        #digitalPoster .pipeline-step-tag { color: var(--accent-indigo); font: 600 0.65rem "JetBrains Mono", monospace; letter-spacing: 0.08em; }
+        #digitalPoster .pipeline-step-title-text { color: var(--text-primary); font: 500 1.3rem/1.15 "EB Garamond", serif; }
+        #digitalPoster .pipeline-step-summary { color: var(--text-secondary); font: 400 0.82rem/1.55 "DM Sans", sans-serif; overflow-wrap: anywhere; }
+        #digitalPoster .pipeline-tech-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; }
+        #digitalPoster .pipeline-tech-chips i { padding: 5px 7px; border: 1px solid var(--border); border-radius: 5px; color: var(--text-muted); font: 500 0.59rem/1.3 "JetBrains Mono", monospace; font-style: normal; }
+        #digitalPoster .pipeline-inspector { display: grid; gap: 12px; padding: 18px; border: 1px solid var(--border-highlight); border-radius: 13px; background: var(--bg-surface); }
+        #digitalPoster .pipeline-inspector-title { display: grid; gap: 5px; }
+        #digitalPoster .pipeline-inspector-title strong { color: var(--text-primary); font: 500 1.3rem/1.2 "EB Garamond", serif; }
+        #digitalPoster .pipeline-inspector-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+        #digitalPoster .pipeline-inspector-grid > div { min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg-card); }
+        #digitalPoster .pipeline-inspector-grid h3 { margin-bottom: 6px; color: var(--accent-cyan); font: 600 0.68rem/1.4 "JetBrains Mono", monospace; }
+        #digitalPoster .pipeline-inspector-grid p { color: var(--text-secondary); font: 400 0.78rem/1.55 "DM Sans", sans-serif; overflow-wrap: anywhere; }
+
+        #digitalPoster #aboutApplicationsSection { display: flex; flex-direction: column; gap: 18px; }
+        #digitalPoster .about-apps-header { display: flex; justify-content: space-between; gap: 12px; }
+        #digitalPoster .about-apps-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
+        #digitalPoster .about-apps-hint { color: var(--text-muted); font: 500 0.64rem/1.4 "JetBrains Mono", monospace; text-align: right; }
+        #digitalPoster .apps-showcase-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0; }
+        #digitalPoster .apps-role-list { display: flex; gap: 8px; min-width: 0; overflow-x: auto; padding: 0 0 8px; scroll-snap-type: x mandatory; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
+        #digitalPoster .apps-role-tab {
+            flex: 0 0 auto;
+            min-height: 44px;
+            max-width: 80vw;
+            padding: 9px 13px;
+            border: 1px solid var(--border);
+            border-radius: 999px;
+            background: var(--bg-card);
+            color: var(--text-secondary);
+            font: 600 0.76rem/1.35 "DM Sans", sans-serif;
+            white-space: nowrap;
+            scroll-snap-align: start;
+            cursor: pointer;
+        }
+        #digitalPoster .apps-role-tab.is-active { border-color: var(--border-highlight); background: var(--bg-card-hover); color: var(--accent-cyan); }
+        #digitalPoster .apps-role-showcase {
+            display: flex;
+            flex-direction: column;
+            gap: 18px;
+            min-width: 0;
+            min-height: 320px;
+            padding: clamp(20px, 3vw, 34px);
+            border: 1px solid var(--border);
+            border-radius: 16px;
+            background: var(--bg-card);
+            transition: opacity 180ms ease, transform 180ms ease;
+        }
+        #digitalPoster .apps-role-showcase.is-changing { opacity: 0.45; transform: translateY(4px); }
+        #digitalPoster .apps-role-showcase h3 { color: var(--text-primary); font: 500 clamp(1.7rem, 3vw, 2.4rem)/1.1 "EB Garamond", serif; overflow-wrap: anywhere; }
+        #digitalPoster .apps-role-detail-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+        #digitalPoster .apps-role-detail-grid > div { min-width: 0; }
+        #digitalPoster .apps-role-detail-grid h4,
+        #digitalPoster .apps-role-tech h4 { margin-bottom: 6px; color: var(--accent-cyan); font: 600 0.68rem/1.4 "JetBrains Mono", monospace; text-transform: uppercase; }
+        #digitalPoster .apps-role-detail-grid p,
+        #digitalPoster .apps-scenario-box p { color: var(--text-secondary); font: 400 0.85rem/1.65 "DM Sans", sans-serif; overflow-wrap: anywhere; }
+        #digitalPoster .apps-role-tech > div { display: flex; flex-wrap: wrap; gap: 8px; }
+        #digitalPoster .apps-role-tech > div span { padding: 7px 9px; border: 1px solid var(--border-indigo); border-radius: 7px; background: var(--bg-surface); color: var(--accent-indigo); font: 500 0.67rem/1.35 "JetBrains Mono", monospace; }
+        #digitalPoster .apps-scenario-box { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-width: 0; padding: 18px; border: 1px solid var(--border); border-radius: 13px; background: var(--bg-surface); }
+        #digitalPoster .apps-scenario-box > div { display: grid; gap: 7px; min-width: 0; }
+        #digitalPoster .apps-scenario-box h3 { color: var(--text-primary); font: 500 1.25rem/1.2 "EB Garamond", serif; }
+        #digitalPoster .apps-scenario-cta { min-height: 44px; flex: 0 0 auto; padding: 10px 13px; border: 1px solid var(--border-highlight); border-radius: 9px; background: var(--bg-card); color: var(--accent-cyan); font: 600 0.75rem/1.4 "DM Sans", sans-serif; cursor: pointer; }
+
+        @media (min-width: 768px) {
+            #digitalPoster #aboutPipelineGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+            #digitalPoster .pipeline-inspector-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+            #digitalPoster .apps-role-detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        @media (min-width: 1024px) {
+            #digitalPoster #bentoFeaturesRow { grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 22px; }
+            #digitalPoster #bentoFeaturesRow > .bento-span-6 { grid-column: span 6; }
+            #digitalPoster #bentoFeaturesRow > .bento-span-12 { grid-column: span 12; }
+            #digitalPoster .cap-provenance-card { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }
+            #digitalPoster .apps-showcase-layout { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 22px; align-items: stretch; }
+            #digitalPoster .apps-role-list { flex-direction: column; overflow: visible; padding: 0; }
+            #digitalPoster .apps-role-tab { width: 100%; max-width: none; min-height: 52px; border-radius: 8px; border-left: 3px solid transparent; text-align: left; white-space: normal; }
+            #digitalPoster .apps-role-tab.is-active { border-left-color: var(--accent-cyan); border-top-color: var(--border); border-right-color: var(--border); border-bottom-color: var(--border); }
+            #digitalPoster .apps-role-showcase { min-height: 360px; }
+        }
+        @media (min-width: 1280px) {
+            #digitalPoster #aboutPipelineGrid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; }
+            #digitalPoster .pipeline-step-item:not(:last-child)::after {
+                content: "→";
+                display: block;
+                align-self: flex-end;
+                color: var(--accent-cyan);
+                font: 600 0.9rem "JetBrains Mono", monospace;
+            }
+        }
+        @media (max-width: 600px) {
+            #digitalPoster .pipeline-header,
+            #digitalPoster .about-apps-header,
+            #digitalPoster .apps-scenario-box { flex-direction: column; align-items: stretch; }
+            #digitalPoster .pipeline-subtitle-badge { align-self: flex-start; }
+            #digitalPoster .about-apps-hint { text-align: left; }
+            #digitalPoster .apps-scenario-cta { align-self: stretch; }
+            #digitalPoster .cap-source-list { grid-template-columns: minmax(0, 1fr); }
+            #digitalPoster .cap-detail-list p { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+            #digitalPoster .cap-media-label { flex-basis: 100%; }
+            #digitalPoster .cap-waveform { flex: 1 1 90px; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            #digitalPoster .pipeline-live-dot { animation: none; }
+            #digitalPoster .apps-role-showcase { transition: none; }
+        }
+        .pdf-preview-chip { min-width: 0; min-height: 44px; gap: 8px; }
+        .pdf-preview-chip > i { flex: 0 0 auto; color: var(--accent-rose); }
+        .pdf-preview-name { min-width: 0; overflow: hidden; color: var(--text-primary); text-overflow: ellipsis; white-space: nowrap; }
+        .pdf-preview-remove { display: grid; place-items: center; min-width: 44px; min-height: 44px; border: 0; border-radius: 6px; background: transparent; color: var(--text-secondary); cursor: pointer; }
+        .pdf-preview-remove:hover { color: var(--accent-rose); background: var(--bg-card-hover); }
     </style>
 </head>
 <body data-theme="dark" class="poster-mode">
@@ -6281,242 +6693,183 @@
                 </div>
             </div>
 
-            <!-- ============================================================================== -->
-            <!-- APPLE BENTO GRID - 12 CỘT BẤT ĐỐI XỨNG (TÍNH NĂNG CỐT LÕI)                     -->
-            <!-- ============================================================================== -->
-            <div class="studio-showcase-section">
-                <div class="studio-section-header">
-                    <div class="studio-section-title">
-                        <i class="fa-solid fa-layer-group" style="color:var(--accent-cyan); margin-right:8px;"></i>
-                        {{ABOUT_FEATURES_TITLE}}
+            <section class="studio-showcase-section" aria-labelledby="aboutFeaturesHeading">
+                <header class="studio-section-header">
+                    <div class="cap-section-heading">
+                        <span class="cap-eyebrow">CORE CAPABILITIES // KIẾN TRÚC XÁC MINH</span>
+                        <h2 class="studio-section-title" id="aboutFeaturesHeading">
+                            <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+                            {{ABOUT_FEATURES_TITLE}}
+                        </h2>
+                        <p class="cap-section-intro">Ba lớp năng lực phối hợp để truy nguyên nguồn, đọc dữ liệu đa phương thức và kiểm tra tính toàn vẹn của báo cáo.</p>
                     </div>
-                    <span style="font-size:0.8rem; color:var(--text-secondary); font-family:'JetBrains Mono', monospace;">
-                        Apple Bento Grid · 12 Columns
-                    </span>
-                </div>
+                </header>
 
                 <div class="apple-bento-grid" id="bentoFeaturesRow">
-                    <!-- BENTO 1: ĐỐI SOÁT BÁO CHÍ ĐA NGUỒN (SPAN 7 - THẺ TRỌNG TÂM) -->
-                    <div class="bento-card bento-span-7" id="bentoCard1">
-                        <div class="bento-card-top-row">
-                            <div class="bento-card-icon-badge" style="background:rgba(6,182,212,0.12); color:var(--accent-cyan);">
-                                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>
+                    <article class="bento-card bento-span-6" id="bentoCard1">
+                        <div class="cap-card-heading">
+                            <div class="bento-card-icon-badge">
+                                <svg class="ui-icon" viewBox="0 0 24 24" stroke-width="1.75" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0-18"/></svg>
                             </div>
-                            <button type="button" class="bento-card-expand-btn" onclick="toggleBentoCard('bentoCard1')">
-                                <span>Xem chi tiết</span> <i class="fa-solid fa-chevron-down"></i>
-                            </button>
+                            <span class="cap-index">[01]</span>
+                            <button type="button" class="bento-card-expand-btn" aria-expanded="false" aria-controls="bentoCollapse1" onclick="toggleBentoCard('bentoCard1')">Thông số kỹ thuật <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></button>
                         </div>
-                        <div class="bento-card-title" id="bentoTitle1">{{BENTO_FEATURE_1_TITLE}}</div>
-                        <div class="bento-card-desc-short">{{BENTO_FEATURE_1_SUMMARY}}</div>
+                        <h3 class="bento-card-title" id="bentoTitle1">{{BENTO_FEATURE_1_TITLE}}</h3>
+                        <p class="bento-card-desc-short">Tìm kiếm nhiều bước, đối chiếu độc lập và trả về citations grounding đã kiểm chứng.</p>
+                        <div class="cap-citation-preview" aria-label="Minh họa citations grounding">
+                            <div class="cap-preview-top"><span class="cap-mono">CITATIONS / GROUNDING</span><span class="cap-verified">✓ ĐÃ ĐỐI CHIẾU CHÉO</span></div>
+                            <p>“Chính sách được áp dụng từ ngày 01/07/2026.”</p>
+                            <div class="cap-source-list">
+                                <span><b>✓</b><strong>vanban.chinhphu.vn</strong><small>Hiệu lực 01/07/2026</small></span>
+                                <span><b>✓</b><strong>baochinhphu.vn</strong><small>Cập nhật 18/06/2026</small></span>
+                                <span><b>✓</b><strong>moj.gov.vn</strong><small>Tra cứu văn bản</small></span>
+                            </div>
+                        </div>
                         <div class="bento-card-body-collapse" id="bentoCollapse1">
-                            <div id="bentoDesc1">{{BENTO_FEATURE_1_DETAILS}}</div>
-                        </div>
-                    </div>
-
-                    <!-- BENTO 2: PHÂN TÍCH ĐA PHƯƠNG THỨC (SPAN 5 - THẺ VỆ TINH) -->
-                    <div class="bento-card bento-span-5" id="bentoCard2">
-                        <div class="bento-card-top-row">
-                            <div class="bento-card-icon-badge" style="background:rgba(99,102,241,0.12); color:var(--accent-indigo);">
-                                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.2-6 9.5-6 9.5 6 9.5 6-3.2 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.7"/></svg>
+                            <div class="cap-detail-list" id="bentoDesc1">
+                                <p><b>Engine</b><span class="cap-kv">exa-py Agent Runs API</span></p>
+                                <p><b>Payload &amp; chi phí</b><span>Tối đa 6 luận điểm; lọc và giới hạn citations grounding trước khi gửi sang bước tổng hợp.</span></p>
+                                <p><b>Cấu hình linh hoạt</b><span>Effort, timeout, auto budget và danh sách domain include/exclude.</span></p>
+                                <p><b>Tính thời sự</b><span>Neo timestamp lúc nhận prompt; truy vết địa giới, chức vụ, luật và số liệu kèm ngày hiệu lực khi tìm được.</span></p>
                             </div>
-                            <button type="button" class="bento-card-expand-btn" onclick="toggleBentoCard('bentoCard2')">
-                                <span>Xem chi tiết</span> <i class="fa-solid fa-chevron-down"></i>
-                            </button>
                         </div>
-                        <div class="bento-card-title" id="bentoTitle2">{{BENTO_FEATURE_2_TITLE}}</div>
-                        <div class="bento-card-desc-short">{{BENTO_FEATURE_2_SUMMARY}}</div>
+                    </article>
+
+                    <article class="bento-card bento-span-6" id="bentoCard2">
+                        <div class="cap-card-heading">
+                            <div class="bento-card-icon-badge">
+                                <svg class="ui-icon" viewBox="0 0 24 24" stroke-width="1.75" aria-hidden="true"><path d="M2.5 12s3.2-6 9.5-6 9.5 6 9.5 6-3.2 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.7"/></svg>
+                            </div>
+                            <span class="cap-index">[02]</span>
+                            <button type="button" class="bento-card-expand-btn" aria-expanded="false" aria-controls="bentoCollapse2" onclick="toggleBentoCard('bentoCard2')">Thông số kỹ thuật <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></button>
+                        </div>
+                        <h3 class="bento-card-title" id="bentoTitle2">{{BENTO_FEATURE_2_TITLE}}</h3>
+                        <p class="bento-card-desc-short">Chuẩn hóa ảnh, lấy mẫu video, phân tích âm thanh cục bộ và trích xuất text/ảnh trang PDF scan.</p>
+                        <div class="cap-multimodal-preview" aria-label="Minh họa luồng xử lý đa phương thức">
+                            <div class="cap-media-row">
+                                <span class="cap-media-label">Image / EXIF</span>
+                                <span class="cap-exif">EXIF Normalized</span>
+                                <svg class="cap-image-thumb" viewBox="0 0 48 32" aria-hidden="true"><rect x="1" y="1" width="46" height="30" rx="4"/><circle cx="16" cy="11" r="4"/><path d="m4 27 12-10 7 6 6-5 14 9"/></svg>
+                            </div>
+                            <div class="cap-media-row cap-video-row">
+                                <span class="cap-media-label">Video Keyframes</span>
+                                <div class="cap-frame-strip"><i>00:04</i><i>00:12</i><i>00:20</i><i>00:28</i><i>00:36</i></div>
+                                <small>16–32 frames</small>
+                            </div>
+                            <div class="cap-media-row">
+                                <span class="cap-media-label">Audio &amp; ASR</span>
+                                <svg class="cap-waveform" viewBox="0 0 120 24" aria-label="Sóng âm WAV 16kHz Mono"><path d="M2 12h4m3-5v10m5-15v20m5-13v6m5-10v14m5-8v2m5-11v20m5-15v10m5-7v4m5-12v20m5-13v6m5-10v14m5-7v2m5-10v18m5-13v8m5-6v4m5-12v20m5-16v12m5-8v4m5-11v18m5-13v8m5-5v2m5-9v16m5-12v8"/></svg>
+                                <span class="cap-mini-badge">WAV 16kHz Mono</span><span class="cap-mini-badge">Whisper VAD</span><span class="cap-mini-badge">Acoustic Profile</span>
+                            </div>
+                        </div>
                         <div class="bento-card-body-collapse" id="bentoCollapse2">
-                            <div id="bentoDesc2">{{BENTO_FEATURE_2_DETAILS}}</div>
-                        </div>
-                    </div>
-
-                    <!-- BENTO 3: XÁC MINH NGUỒN GỐC & TOÀN VẸN (SPAN 12 - THẺ NỀN TẢNG) -->
-                    <div class="bento-card bento-span-12" id="bentoCard3">
-                        <div class="bento-card-top-row">
-                            <div class="bento-card-icon-badge" style="background:rgba(16,185,129,0.12); color:var(--accent-emerald);">
-                                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 11a2 2 0 0 0-2 2c0 3-.5 5.2-1.6 7M14 13c0 3.2-.3 5.6-1.2 8M7.4 18.5c.7-1.7 1-3.5 1-5.5a3.6 3.6 0 0 1 7.2 0M5 15.5c.2-.8.3-1.7.3-2.5a6.7 6.7 0 0 1 13.4 0M4 10a8.3 8.3 0 0 1 15.8-2"/></svg>
+                            <div class="cap-detail-list" id="bentoDesc2">
+                                <p><b>Ảnh, video &amp; PDF</b><span>Chuẩn hóa hướng EXIF; video lấy mẫu đều 16–32 keyframe; PDF ưu tiên text layer và gửi tối đa 4 ảnh trang scan đã chuẩn hóa JPEG cho Gemma Vision.</span></p>
+                                <p><b>Âm thanh cục bộ</b><span>FFmpeg/PyAV/pydub tạo WAV 16 kHz mono; Whisper tạo transcript và acoustic profile. Gemma không nghe trực tiếp audio.</span></p>
+                                <p><b>Giới hạn Gemma</b><span>Ảnh/keyframe được giới hạn theo ngân sách context; lấy mẫu có thể bỏ lỡ chi tiết ngắn và không thay thế giám định chuyên môn.</span></p>
                             </div>
-                            <button type="button" class="bento-card-expand-btn" onclick="toggleBentoCard('bentoCard3')">
-                                <span>Xem chi tiết</span> <i class="fa-solid fa-chevron-down"></i>
-                            </button>
                         </div>
-                        <div class="bento-card-title" id="bentoTitle3">{{BENTO_FEATURE_3_TITLE}}</div>
-                        <div class="bento-card-desc-short">{{BENTO_FEATURE_3_SUMMARY}}</div>
-                        <div class="bento-card-body-collapse" id="bentoCollapse3">
-                            <div id="bentoDesc3">{{BENTO_FEATURE_3_DETAILS}}</div>
-                        </div>
-                    </div>
-                </div>
-            </div>
+                    </article>
 
-            <!-- ============================================================================== -->
-            <!-- CONTINUOUS PIPELINE STREAM - QUY TRÌNH 4 BƯỚC (TÍNH NĂNG ĐỘT PHÁ)             -->
-            <!-- ============================================================================== -->
-            <div class="pipeline-open-section" id="aboutPipelineSection">
-                <div class="pipeline-header">
-                    <div class="pipeline-title">
-                        <i class="fa-solid fa-diagram-project motion-icon"></i>
-                        <span id="pipelineHeadingText">{{ABOUT_PIPELINE_TITLE}}</span>
-                    </div>
-                    <div class="pipeline-subtitle-badge">
-                        <i class="fa-solid fa-circle-check"></i> CONTINUOUS PIPELINE STREAM
-                    </div>
-                </div>
-
-                <div class="pipeline-stream-container">
-                    <div class="pipeline-stream-line"></div>
-
-                    <div class="pipeline-stream-track" id="aboutPipelineGrid">
-                        <!-- BƯỚC 1: INGESTION -->
-                        <div class="pipeline-step-item" id="pipelineStep1">
-                            <div class="pipeline-step-node">01</div>
-                            <div class="pipeline-step-content">
-                                <div class="pipeline-step-title-text">{{ABOUT_STEP_1_TITLE}}</div>
-                                <span class="pipeline-step-tag"><i class="fa-solid fa-layer-group"></i> INGESTION</span>
-                                <div class="pipeline-step-body">
-                                    <p>{{ABOUT_STEP_1_BODY}}</p>
-                                    <div class="pipeline-tech-chips">
-                                        <span class="tech-pill">OCR Engine</span>
-                                        <span class="tech-pill">BeautifulSoup4</span>
-                                        <span class="tech-pill">Faster-Whisper</span>
-                                        <span class="tech-pill">FFmpeg Demux</span>
-                                    </div>
+                    <article class="bento-card bento-span-12 cap-provenance-card" id="bentoCard3">
+                        <div class="cap-provenance-copy">
+                            <div class="cap-card-heading">
+                                <div class="bento-card-icon-badge">
+                                    <svg class="ui-icon" viewBox="0 0 24 24" stroke-width="1.75" aria-hidden="true"><path d="M12 11a2 2 0 0 0-2 2c0 3-.5 5.2-1.6 7M14 13c0 3.2-.3 5.6-1.2 8M7.4 18.5c.7-1.7 1-3.5 1-5.5a3.6 3.6 0 0 1 7.2 0M5 15.5c.2-.8.3-1.7.3-2.5a6.7 6.7 0 0 1 13.4 0"/></svg>
+                                </div>
+                                <span class="cap-index">[03]</span>
+                            </div>
+                            <h3 class="bento-card-title" id="bentoTitle3">{{BENTO_FEATURE_3_TITLE}}</h3>
+                            <p class="bento-card-desc-short">Dấu vết SHA-256 giúp kiểm tra dữ liệu báo cáo không bị thay đổi sau khi lưu.</p>
+                            <button type="button" class="bento-card-expand-btn cap-provenance-toggle" aria-expanded="false" aria-controls="bentoCollapse3" onclick="toggleBentoCard('bentoCard3')">Thông số kỹ thuật <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></button>
+                            <div class="bento-card-body-collapse" id="bentoCollapse3">
+                                <div class="cap-detail-list" id="bentoDesc3">
+                                    <p><b>Thành phần hash</b><span>Report ID, timestamp, nội dung phân tích và nguồn đã xác minh.</span></p>
+                                    <p><b>Kiểm tra</b><span>GET /api/verify/{report_id}; đối chiếu hash tính lại với dấu vết lưu trữ.</span></p>
+                                    <p><b>Giới hạn</b><span>Xác nhận tính toàn vẹn dữ liệu lưu trữ, không mặc định kết luận AI là chân lý tuyệt đối.</span></p>
                                 </div>
                             </div>
                         </div>
-
-                        <!-- BƯỚC 2: FORENSIC -->
-                        <div class="pipeline-step-item" id="pipelineStep2">
-                            <div class="pipeline-step-node">02</div>
-                            <div class="pipeline-step-content">
-                                <div class="pipeline-step-title-text">{{ABOUT_STEP_2_TITLE}}</div>
-                                <span class="pipeline-step-tag"><i class="fa-solid fa-microscope"></i> FORENSIC</span>
-                                <div class="pipeline-step-body">
-                                    <p>{{ABOUT_STEP_2_BODY}}</p>
-                                    <div class="pipeline-tech-chips">
-                                        <span class="tech-pill">Optical Physics</span>
-                                        <span class="tech-pill">Lip-sync Metric</span>
-                                        <span class="tech-pill">Cross-Modal Align</span>
-                                        <span class="tech-pill">Acoustic Forensics</span>
-                                    </div>
-                                </div>
-                            </div>
+                        <div class="cap-receipt" aria-label="Minh họa biên nhận nguồn gốc báo cáo">
+                            <div class="cap-receipt-head"><span class="cap-mono">PROVENANCE RECEIPT</span><span class="cap-receipt-seal">VERIFIED</span></div>
+                            <div class="cap-hash-line"><code>SHA-256: 8f9c2a...e41b09</code><button type="button" id="copyProvenanceButton" class="cap-copy-button" onclick="copyProvenanceHash()">Copy</button></div>
+                            <div class="cap-hash-flow"><span>Report ID</span><b>+</b><span>Timestamp</span><b>+</b><span>Analysis Body</span><b>+</b><span>Verified Sources</span></div>
+                            <div class="cap-verify-line"><code>GET /api/verify/{report_id}</code><span>200 VERIFIED — Nhất quán dữ liệu</span></div>
+                            <small>Xác nhận tính toàn vẹn dữ liệu lưu trữ, không mặc định kết luận AI là chân lý tuyệt đối.</small>
                         </div>
+                    </article>
+                </div>
+            </section>
 
-                        <!-- BƯỚC 3: RAG SEARCH -->
-                        <div class="pipeline-step-item" id="pipelineStep3">
-                            <div class="pipeline-step-node">03</div>
-                            <div class="pipeline-step-content">
-                                <div class="pipeline-step-title-text">{{ABOUT_STEP_3_TITLE}}</div>
-                                <span class="pipeline-step-tag"><i class="fa-solid fa-satellite-dish"></i> RAG SEARCH</span>
-                                <div class="pipeline-step-body">
-                                    <p>{{ABOUT_STEP_3_BODY}}</p>
-                                    <div class="pipeline-tech-chips">
-                                        <span class="tech-pill">Exa Agent API</span>
-                                        <span class="tech-pill">Real-time Cross-check</span>
-                                        <span class="tech-pill">Domain Hierarchy</span>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- BƯỚC 4: PROVENANCE -->
-                        <div class="pipeline-step-item" id="pipelineStep4">
-                            <div class="pipeline-step-node">04</div>
-                            <div class="pipeline-step-content">
-                                <div class="pipeline-step-title-text">{{ABOUT_STEP_4_TITLE}}</div>
-                                <span class="pipeline-step-tag"><i class="fa-solid fa-file-shield"></i> PROVENANCE</span>
-                                <div class="pipeline-step-body">
-                                    <p>{{ABOUT_STEP_4_BODY}}</p>
-                                    <div class="pipeline-tech-chips">
-                                        <span class="tech-pill">7-Part Report</span>
-                                        <span class="tech-pill">SHA-256 Seal</span>
-                                        <span class="tech-pill">Verification API</span>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
+            <section class="pipeline-open-section" id="aboutPipelineSection" aria-labelledby="pipelineHeadingText">
+                <header class="pipeline-header">
+                    <div class="pipeline-title"><i class="fa-solid fa-diagram-project motion-icon" aria-hidden="true"></i><h2 id="pipelineHeadingText">{{ABOUT_PIPELINE_TITLE}}</h2></div>
+                    <div class="pipeline-subtitle-badge"><span class="pipeline-live-dot" aria-hidden="true"></span> CONTINUOUS PIPELINE STREAM</div>
+                </header>
+                <div class="pipeline-stream-track" id="aboutPipelineGrid" role="group" aria-label="Bốn bước xử lý">
+                    <button type="button" class="pipeline-step-item is-active" id="pipelineStep1" aria-pressed="true" data-pipeline-step="1">
+                        <span class="pipeline-step-node">01</span><span class="pipeline-step-tag">INGESTION</span>
+                        <span class="pipeline-step-title-text">Tiếp nhận &amp; chuẩn hóa</span>
+                        <span class="pipeline-step-summary">Nhận prompt, URL, tệp và chuẩn hóa văn bản, ảnh, tài liệu; video/audio được tách thành dữ liệu có cấu trúc.</span>
+                        <span class="pipeline-tech-chips"><i>PDF / OCR</i><i>EXIF</i><i>Whisper</i><i>Keyframes</i></span>
+                    </button>
+                    <button type="button" class="pipeline-step-item" id="pipelineStep2" aria-pressed="false" data-pipeline-step="2">
+                        <span class="pipeline-step-node">02</span><span class="pipeline-step-tag">FORENSIC</span>
+                        <span class="pipeline-step-title-text">Phân tích dấu hiệu</span>
+                        <span class="pipeline-step-summary">Đọc nội dung media đã trích xuất, quan sát bất thường và giữ nguyên giới hạn của bằng chứng cục bộ.</span>
+                        <span class="pipeline-tech-chips"><i>Cross-modal</i><i>Audio profile</i><i>OCR</i></span>
+                    </button>
+                    <button type="button" class="pipeline-step-item" id="pipelineStep3" aria-pressed="false" data-pipeline-step="3">
+                        <span class="pipeline-step-node">03</span><span class="pipeline-step-tag">RAG SEARCH</span>
+                        <span class="pipeline-step-title-text">Đối chiếu nguồn</span>
+                        <span class="pipeline-step-summary">Exa Agent tìm kiếm nhiều bước, đối chiếu citations grounding và neo dữ kiện theo thời điểm nhận yêu cầu.</span>
+                        <span class="pipeline-tech-chips"><i>Exa Agent</i><i>Grounding</i><i>Temporal</i></span>
+                    </button>
+                    <button type="button" class="pipeline-step-item" id="pipelineStep4" aria-pressed="false" data-pipeline-step="4">
+                        <span class="pipeline-step-node">04</span><span class="pipeline-step-tag">PROVENANCE</span>
+                        <span class="pipeline-step-title-text">Tổng hợp &amp; lưu vết</span>
+                        <span class="pipeline-step-summary">Gemma tạo báo cáo 5 mục, gắn 4 nhãn kết luận và lưu dấu vết SHA-256 có API xác minh.</span>
+                        <span class="pipeline-tech-chips"><i>Gemma</i><i>5 mục · 4 nhãn</i><i>SHA-256</i></span>
+                    </button>
+                </div>
+                <div class="pipeline-inspector" id="pipelineStepInspector" aria-live="polite">
+                    <div class="pipeline-inspector-title"><span class="cap-eyebrow">DATA FLOW INSPECTOR</span><strong id="pipelineInspectorHeading">01 / Tiếp nhận &amp; chuẩn hóa</strong></div>
+                    <div class="pipeline-inspector-grid">
+                        <div><h3>Đầu vào (Input)</h3><p id="pipelineInspectorInput"></p></div>
+                        <div><h3>Cơ chế xử lý &amp; ràng buộc</h3><p id="pipelineInspectorProcess"></p></div>
+                        <div><h3>Đầu ra (Output)</h3><p id="pipelineInspectorOutput"></p></div>
                     </div>
                 </div>
-            </div>
+            </section>
 
-            <!-- ============================================================================== -->
-            <!-- ORBIT MAP - ỨNG DỤNG THỰC TIỄN                                              -->
-            <!-- Các thẻ hình tròn được cố định quanh nền tảng xác minh ở trung tâm.          -->
-            <!-- ============================================================================== -->
-            <div class="about-apps-section" id="aboutApplicationsSection">
-                <div class="about-apps-header">
-                    <div class="about-apps-title">
-                        <i class="fa-solid fa-cubes-stacked motion-icon"></i>
-                        <span id="aboutAppsHeading">{{ABOUT_APPLICATIONS_TITLE}}</span>
+            <section class="about-apps-section" id="aboutApplicationsSection" aria-labelledby="aboutAppsHeading">
+                <header class="about-apps-header">
+                    <div class="about-apps-title"><i class="fa-solid fa-cubes-stacked motion-icon" aria-hidden="true"></i><h2 id="aboutAppsHeading">{{ABOUT_APPLICATIONS_TITLE}}</h2></div>
+                    <span class="about-apps-hint">CHỌN LĨNH VỰC ĐỂ KHÁM PHÁ</span>
+                </header>
+                <div class="apps-showcase-layout" id="aboutAppsFlexGrid">
+                    <div class="apps-role-list" role="tablist" aria-label="Lĩnh vực ứng dụng">
+                        <button type="button" class="apps-role-tab is-active" id="roleTabCommunity" role="tab" aria-selected="true" aria-controls="roleShowcase" data-role="community">Cộng đồng người dân</button>
+                        <button type="button" class="apps-role-tab" id="roleTabMedia" role="tab" aria-selected="false" aria-controls="roleShowcase" data-role="media">Báo chí – Truyền thông</button>
+                        <button type="button" class="apps-role-tab" id="roleTabEducation" role="tab" aria-selected="false" aria-controls="roleShowcase" data-role="education">Giáo dục – Nghiên cứu</button>
+                        <button type="button" class="apps-role-tab" id="roleTabBusiness" role="tab" aria-selected="false" aria-controls="roleShowcase" data-role="business">Doanh nghiệp</button>
+                        <button type="button" class="apps-role-tab" id="roleTabAgency" role="tab" aria-selected="false" aria-controls="roleShowcase" data-role="agency">Cơ quan chức năng</button>
                     </div>
-                    <span class="about-apps-hint">
-                        <i class="fa-solid fa-circle-nodes"></i> Các lĩnh vực ứng dụng quanh nền tảng xác minh
-                    </span>
+                    <article class="apps-role-showcase" id="roleShowcase" role="tabpanel" aria-labelledby="roleTabCommunity">
+                        <div class="apps-role-kicker" id="roleKicker">01 / COMMUNITY</div>
+                        <h3 id="roleTitle">Cộng đồng người dân</h3>
+                        <div class="apps-role-detail-grid">
+                            <div><h4>Mục tiêu</h4><p id="roleGoal"></p></div>
+                            <div><h4>Tình huống mẫu</h4><p id="roleUseCase"></p></div>
+                        </div>
+                        <div class="apps-role-tech"><h4>Công nghệ áp dụng</h4><div id="roleTechnologies"></div></div>
+                    </article>
                 </div>
-
-                <div class="apps-hover-flex" id="aboutAppsFlexGrid">
-                    <svg class="apps-orbit-map" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">
-                        <path class="orbit-spoke" stroke="currentColor" d="M500 500 L500 140 M500 500 L842 389 M500 500 L711 791 M500 500 L289 791 M500 500 L158 389"></path>
-                    </svg>
-                    <div class="apps-orbit-cards">
-                    <!-- APP 1: BÁO CHÍ -->
-                    <div class="app-flex-card" tabindex="0">
-                        <div class="app-flex-icon-circle" style="background: transparent; color: var(--accent-cyan); border: 1px solid var(--border);">
-                            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v16H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM8 9h8M8 13h8M8 17h5M4 5V3h16v2"/></svg>
-                        </div>
-                        <div class="app-flex-title">{{ABOUT_APP_1_TITLE}}</div>
-                        <div class="app-flex-body">{{ABOUT_APP_1_BODY}}</div>
-                        <div class="app-flex-hint"><i class="fa-solid fa-magnifying-glass-plus"></i> Hover để xem chi tiết</div>
-                    </div>
-
-                    <!-- APP 2: GIÁO DỤC -->
-                    <div class="app-flex-card" tabindex="0">
-                        <div class="app-flex-icon-circle" style="background: transparent; color: var(--accent-cyan); border: 1px solid var(--border);">
-                            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m2 9 10-5 10 5-10 5L2 9ZM6 11v5c3.5 3 8.5 3 12 0v-5M22 9v6"/></svg>
-                        </div>
-                        <div class="app-flex-title">{{ABOUT_APP_2_TITLE}}</div>
-                        <div class="app-flex-body">{{ABOUT_APP_2_BODY}}</div>
-                        <div class="app-flex-hint"><i class="fa-solid fa-magnifying-glass-plus"></i> Hover để xem chi tiết</div>
-                    </div>
-
-                    <!-- APP 3: DOANH NGHIỆP -->
-                    <div class="app-flex-card" tabindex="0">
-                        <div class="app-flex-icon-circle" style="background: transparent; color: var(--accent-cyan); border: 1px solid var(--border);">
-                            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21V5l8-3 8 3v16M2 21h20M8 8h1M15 8h1M8 12h1M15 12h1M10 21v-5h4v5"/></svg>
-                        </div>
-                        <div class="app-flex-title">{{ABOUT_APP_3_TITLE}}</div>
-                        <div class="app-flex-body">{{ABOUT_APP_3_BODY}}</div>
-                        <div class="app-flex-hint"><i class="fa-solid fa-magnifying-glass-plus"></i> Hover để xem chi tiết</div>
-                    </div>
-
-                    <!-- APP 4: CƠ QUAN CHỨC NĂNG -->
-                    <div class="app-flex-card" tabindex="0">
-                        <div class="app-flex-icon-circle" style="background: transparent; color: var(--accent-cyan); border: 1px solid var(--border);">
-                            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M5 7h14M4 21h16M7 7l-4 8h8L7 7ZM17 7l-4 8h8l-4-8Z"/></svg>
-                        </div>
-                        <div class="app-flex-title">{{ABOUT_APP_4_TITLE}}</div>
-                        <div class="app-flex-body">{{ABOUT_APP_4_BODY}}</div>
-                        <div class="app-flex-hint"><i class="fa-solid fa-magnifying-glass-plus"></i> Hover để xem chi tiết</div>
-                    </div>
-
-                    <!-- APP 5: NGƯỜI DÙNG PHỔ THÔNG -->
-                    <div class="app-flex-card" tabindex="0">
-                        <div class="app-flex-icon-circle" style="background: transparent; color: var(--accent-cyan); border: 1px solid var(--border);">
-                            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M3 20v-1a6 6 0 0 1 8-5.7M16 13l5 2v3c0 2-1.8 3.5-5 4-3.2-.5-5-2-5-4v-3z"/><path d="m14.5 18 1.2 1.2 2.3-2.5"/></svg>
-                        </div>
-                        <div class="app-flex-title">{{ABOUT_APP_5_TITLE}}</div>
-                        <div class="app-flex-body">{{ABOUT_APP_5_BODY}}</div>
-                        <div class="app-flex-hint"><i class="fa-solid fa-magnifying-glass-plus"></i> Hover để xem chi tiết</div>
-                    </div>
-                    </div>
-                    <div class="apps-orbit-core" aria-label="FactAI, nền tảng kiểm chứng thông tin">
-                        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 20 6v5c0 5-3.4 8.5-8 10-4.6-1.5-8-5-8-10V6l8-3Z"/><path d="m8.5 12 2.2 2.2 4.8-5"/></svg>
-                        <span>FACTAI</span>
-                        <small>NỀN TẢNG<br>KIỂM CHỨNG</small>
-                    </div>
+                <div class="apps-scenario-box">
+                    <div><span class="cap-eyebrow">MINI SCENARIO</span><h3 id="roleScenarioTitle">Kịch bản minh họa ngắn</h3><p id="roleScenario"></p></div>
+                    <button type="button" id="roleScenarioButton" class="apps-scenario-cta">Thử kiểm chứng với kịch bản này <span aria-hidden="true">→</span></button>
                 </div>
-            </div>
+            </section>
 
         </div> <!-- KẾT THÚC #digitalPoster -->
 
@@ -6537,7 +6890,7 @@
                     <button type="button" class="icon-btn" title="Chụp ảnh trực tiếp từ Camera" onclick="openCamera()" aria-label="Chụp ảnh từ camera">
                         <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h3l2-3h6l2 3h3a2 2 0 0 1 2 2v10H2V9a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="4"/></svg>
                     </button>
-                    <input type="file" id="fileInput" multiple accept="image/*,video/*,audio/wav,audio/mpeg,.wav,.mp3,.pdf,.docx,.doc,.xlsx,.xls,.txt,.csv" style="display:none" onchange="filesSelected(event)">
+                    <input type="file" id="fileInput" multiple accept="image/*,video/*,audio/wav,audio/mpeg,application/pdf,application/x-pdf,.wav,.mp3,.pdf,.docx,.doc,.xlsx,.xls,.txt,.csv" style="display:none" onchange="filesSelected(event)">
                 </div>
                 <button type="button" class="send-btn" id="sendActionBtn" onclick="send()">
                     <span>Kiểm Duyệt</span> <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4 20-7ZM22 2 11 13"/></svg>
@@ -6604,7 +6957,7 @@
                         <button type="button" class="icon-btn" title="Đính kèm tệp (Ảnh, video, tài liệu)" onclick="document.getElementById('directForumFileInput').click()" aria-label="Đính kèm tệp cho diễn đàn">
                             <i class="fa-solid fa-paperclip"></i>
                         </button>
-                        <input type="file" id="directForumFileInput" multiple accept="image/*,video/*,audio/*,.pdf,.docx,.doc,.xlsx,.xls,.txt,.csv" style="display:none" onchange="directForumFilesSelected(event)">
+                        <input type="file" id="directForumFileInput" multiple accept="image/*,video/*,audio/*,application/pdf,application/x-pdf,.pdf,.docx,.doc,.xlsx,.xls,.txt,.csv" style="display:none" onchange="directForumFilesSelected(event)">
                     </div>
                     <button type="button" class="send-btn" id="directForumSubmitBtn" onclick="submitDirectForumPost()">
                         <i class="fa-solid fa-paper-plane"></i> <span>Đăng Bài</span>
