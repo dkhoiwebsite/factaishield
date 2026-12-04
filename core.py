@@ -2763,9 +2763,18 @@ async def normalize_input_data(
     text: str,
     contents: list,
     urls: list,
-    max_chars: int = 50000,
+    max_chars: int = None,
     session_sources: list = None,
 ) -> dict:
+    if max_chars is None:
+        max_chars = min(
+            (
+                config.DEFAULT_MAX_PROMPT_WORDS
+                + config.DEFAULT_MAX_FILE_WORDS
+                + config.DEFAULT_MAX_URL_WORDS
+            ) * config.MAX_FILE_CHARS_PER_WORD,
+            config.MAX_MODEL_CONTEXT_TOKENS * 3,
+        )
     clean_text = _normalize_user_text(text)
     truncated = len(clean_text) > max_chars
     clean_text = clean_text[:max_chars].rstrip()
@@ -3531,6 +3540,7 @@ def _fit_context_to_token_budget(
     user_content: list,
     evidence_context: str,
     max_tokens: int = 24000,
+    prioritize_user_content: bool = False,
 ) -> tuple:
     text_token_cost = lambda value: (len(value) + 2) // 3
     system_tokens = text_token_cost(system_prompt)
@@ -3558,7 +3568,11 @@ def _fit_context_to_token_budget(
         1 for item in user_content
         if isinstance(item, dict) and item.get("type") == "video_url"
     )
-    evidence_reserve_chars = min(len(evidence_context.rstrip()), 1200)
+    evidence_reserve_chars = (
+        0
+        if prioritize_user_content and not evidence_context.strip()
+        else min(len(evidence_context.rstrip()), 1200)
+    )
     regular_text_chars = sum(
         len(str(item.get("text") or ""))
         for item in user_content
@@ -3675,7 +3689,11 @@ def _fit_context_to_token_budget(
         )
         for item in user_content
     )
-    user_share = 0.70 if has_audio_video_context else 0.55
+    user_share = (
+        1.0
+        if prioritize_user_content and not evidence_context.strip()
+        else 0.70 if has_audio_video_context else 0.55
+    )
     remaining_char_budget = remaining * 3
     protected_audio_budget = min(
         audio_priority_chars,
@@ -4578,6 +4596,338 @@ def _format_agent_evidence_for_model(
     return "\n".join(output)
 
 
+async def _uploaded_context_review_stream(
+    client,
+    model: str,
+    context_files_content: list,
+    user_prompt: str,
+    media_meta: list,
+    settings: dict,
+    received_at: datetime.datetime,
+    result_limit: int,
+    temperature: float,
+    cancel_check: Optional[Callable[[], Any]],
+    sources_collector: Optional[list],
+):
+    yield "---THINKING_START---\n"
+    yield (
+        "- Bước 1: Đang kiểm tra độ tin cậy của tệp ngữ cảnh bằng Exa Agent và AI.\n"
+    )
+    max_file_words = int(
+        settings.get("max_file_words", config.DEFAULT_MAX_FILE_WORDS)
+    )
+    max_chars = min(
+        (
+            max_file_words
+            + int(settings.get("max_prompt_words", config.DEFAULT_MAX_PROMPT_WORDS))
+            + int(settings.get("max_url_words", config.DEFAULT_MAX_URL_WORDS))
+        ) * config.MAX_FILE_CHARS_PER_WORD,
+        config.MAX_MODEL_CONTEXT_TOKENS * 3,
+    )
+    context_normalized = await normalize_input_data(
+        "",
+        context_files_content,
+        [],
+        max_chars=max_chars,
+    )
+    context_content = list(context_normalized["contents"])
+    context_documents = context_normalized.get("documents") or []
+    context_seed = _stable_generation_seed("\n".join(
+        str(item.get("text") or "")
+        for item in context_content
+        if isinstance(item, dict) and item.get("type") == "text"
+    ))
+    document_budget = min(
+        max_file_words * config.MAX_FILE_CHARS_PER_WORD,
+        config.MAX_MODEL_CONTEXT_TOKENS * 3,
+    )
+    full_document_parts = []
+    for number, document in enumerate(context_documents, 1):
+        if document_budget <= 0:
+            break
+        document_text = str(document.get("content") or "")
+        original_document_length = len(document_text)
+        document_text = document_text[:document_budget]
+        document_budget -= len(document_text)
+        if len(document_text) < original_document_length:
+            document_text += (
+                "\n\n[HỆ THỐNG]: Đã giới hạn phần tài liệu gửi tới AI theo "
+                "ngân sách context an toàn của model."
+            )
+        if document_text:
+            full_document_parts.append({
+                "type": "text",
+                "text": (
+                    f"=== TOÀN VĂN TÀI LIỆU #{number} "
+                    f"({document.get('title') or 'Tệp ngữ cảnh'}) ===\n"
+                    f"{document_text}"
+                ),
+            })
+    context_content.extend(full_document_parts)
+    if not context_content:
+        yield "---THINKING_END---\n"
+        yield "\n\n> Không thể đọc được nội dung tệp ngữ cảnh để thẩm định.\n"
+        yield _serialize_sources_json([], result_limit)
+        return
+
+    plan = await gatekeeper_and_planning(
+        client,
+        model,
+        context_content,
+        (
+            "Đánh giá độ tin cậy của nội dung trong tệp ngữ cảnh. Chỉ tạo truy vấn "
+            "Exa cho mệnh đề công khai có thể kiểm chứng độc lập; tài liệu nội bộ "
+            "không có dữ kiện công khai phải để agent_query rỗng."
+        ),
+        max_results_limit=result_limit,
+        request_received_at=received_at,
+        reasoning_enabled=settings["reasoning_enabled"],
+        temperature=temperature,
+        media_meta=media_meta,
+        seed=context_seed,
+    )
+    if plan["decision"] == "reject" and plan["category"] == "safety":
+        yield "---THINKING_END---\n"
+        yield f"\n\n> {config.GATEKEEPER_VIOLATION_MSG}\n"
+        yield _serialize_sources_json([], result_limit)
+        return
+
+    public_claims = bool(
+        plan.get("is_checkable")
+        and plan.get("agent_query")
+        and plan.get("atomic_claims")
+    )
+    agent_result = {"run_id": "", "structured": None, "text": "", "grounding": []}
+    sources = []
+    exa_error = ""
+    exa_key = str(settings.get("exa_api_key") or "").strip()
+    if public_claims and exa_key:
+        yield "- Bước 1: Exa Agent đang đối chiếu các luận điểm công khai trong tệp.\n"
+        try:
+            agent_result = await exa_search.run_exa_agent(
+                plan["agent_query"],
+                exa_key,
+                settings=settings,
+                request_received_at=received_at,
+                atomic_claims=plan["atomic_claims"],
+                cancel_check=cancel_check,
+            )
+            sources = _register_agent_sources(
+                agent_result.get("grounding") or [],
+                [],
+                result_limit,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            exa_error = format_friendly_ai_error(exc)
+            print(f"[UPLOADED CONTEXT EXA ERROR]: {exa_error}")
+            yield f"- Exa Agent chưa thể hoàn tất tra cứu: {exa_error}\n"
+    elif public_claims:
+        exa_error = "Chưa cấu hình Exa API Key."
+        yield "- Không có Exa API Key; bước kiểm chứng công khai được giữ ở trạng thái chưa xác định.\n"
+    else:
+        yield (
+            "- Không phát hiện luận điểm công khai phù hợp để tra cứu; "
+            "tài liệu nội bộ được giữ ở trạng thái chưa thể xác định.\n"
+        )
+
+    evidence = (
+        _format_agent_evidence_for_model(agent_result, sources, received_at)
+        if sources or agent_result.get("structured")
+        else (
+            "Không có kết quả kiểm chứng công khai độc lập cho nội dung tệp. "
+            "Không suy diễn rằng tài liệu nội bộ sai chỉ vì không tìm thấy trên mạng."
+        )
+    )
+    if exa_error:
+        evidence += f"\n\nTrạng thái tra cứu Exa: {exa_error}"
+    trust_instructions = (
+        "Bạn đang đánh giá độ tin cậy của CHÍNH NỘI DUNG TỆP NGỮ CẢNH, không phải "
+        "prompt/luận điểm của người dùng (prompt đó chưa được cung cấp ở bước này). "
+        "Dùng bằng chứng Exa nếu có. Chỉ kết luận 🔴 [SAI] khi bằng chứng Exa đáng tin "
+        "cậy trực tiếp bác bỏ mệnh đề công khai trong tệp. Nếu là công văn/tài liệu nội "
+        "bộ không có bằng chứng công khai, hoặc không có grounding/Exa gặp lỗi, bắt buộc "
+        "🔵 [ĐÚNG MỘT PHẦN] khi có phần được xác nhận, nếu không thì 🟡 "
+        "[CHƯA THỂ XÁC ĐỊNH]; không coi việc không tìm thấy trên web là bằng chứng sai. "
+        "Trích trang/mục trong tệp khi có. Không tạo citations [Nguồn N] nếu Exa không "
+        "cung cấp nguồn tương ứng. Xuất chính xác báo cáo chuẩn 5 mục Markdown FactAI "
+        "Shield, gồm đầy đủ tiêu đề và các mục 1–5."
+    )
+    trust_system = _build_runtime_system_prompt(
+        settings.get("output_format_prompt"),
+        received_at,
+        trust_instructions,
+    )
+    context_tokens = min(
+        config.MAX_MODEL_CONTEXT_TOKENS,
+        max(24000, max_file_words * 2 + 12000),
+    )
+    fitted_trust_content, fitted_evidence = _fit_context_to_token_budget(
+        trust_system,
+        context_content,
+        evidence,
+        max_tokens=context_tokens,
+    )
+    trust_messages = [
+        {"role": "system", "content": trust_system},
+        {
+            "role": "user",
+            "content": fitted_trust_content + [{
+                "type": "text",
+                "text": (
+                    "\n\n=== KẾT QUẢ EXA DÙNG ĐÁNH GIÁ NGỮ CẢNH ===\n"
+                    f"{fitted_evidence}\n"
+                    "=== HẾT KẾT QUẢ EXA ==="
+                ),
+            }],
+        },
+    ]
+    trust_stream = _legacy_completion_stream_retry(
+        client,
+        model,
+        trust_messages,
+        temperature=temperature,
+        seed=context_seed,
+        max_tokens=OPENROUTER_MAX_OUTPUT_TOKENS,
+        extra_body=(
+            OPENROUTER_ENABLED_REASONING.copy()
+            if settings["reasoning_enabled"]
+            else OPENROUTER_DISABLED_REASONING.copy()
+        ),
+    )
+    trust_filter = VietnameseCJKOutputFilter([])
+    trust_source_filter = GeneratedSourceMarkupFilter()
+    trust_report_parts = []
+    try:
+        async for chunk in trust_stream:
+            if not chunk.choices:
+                continue
+            content = getattr(chunk.choices[0].delta, "content", None)
+            if isinstance(content, str) and content:
+                filtered = trust_source_filter.feed(content)
+                filtered = trust_filter.feed(filtered)
+                if filtered:
+                    trust_report_parts.append(filtered)
+        tail = trust_source_filter.flush()
+        if tail:
+            trust_report_parts.append(trust_filter.feed(tail))
+        trust_report_parts.append(trust_filter.flush())
+    finally:
+        await trust_stream.aclose()
+    trust_report = normalize_report_scores("".join(trust_report_parts).strip())
+    if not trust_report:
+        raise RuntimeError("AI không trả báo cáo đánh giá độ tin cậy của tệp.")
+
+    trust_meta = extract_verdict_and_score(trust_report)
+    trust_verdict = trust_meta["verdict"]
+    if (not public_claims or exa_error or not sources) and trust_verdict == "SAI":
+        trust_report = re.sub(
+            r"🔴\s*\[?SAI\]?",
+            "🟡 [CHƯA THỂ XÁC ĐỊNH]",
+            trust_report,
+            count=1,
+        )
+        trust_report = normalize_report_scores(trust_report)
+        trust_meta = extract_verdict_and_score(trust_report)
+        trust_verdict = trust_meta["verdict"]
+    if trust_verdict == "SAI":
+        yield "---THINKING_END---\n"
+        yield (
+            "\n\n> ⚠️ Ngữ cảnh được nạp bị phát hiện SAI. Hệ thống từ chối "
+            "tiếp tục đối chiếu với nội dung prompt của bạn.\n\n"
+        )
+        yield trust_report + "\n"
+        if sources_collector is not None:
+            sources_collector.extend(sources)
+        yield _serialize_sources_json(sources, result_limit)
+        return
+
+    yield (
+        f"- Ngữ cảnh đã qua kiểm tra ([{trust_verdict}]) và được xem là "
+        "nguồn đủ tin cậy cho bước đối chiếu.\n"
+    )
+    yield (
+        "- Bước 2: Dùng AI đối chiếu prompt với tệp ngữ cảnh; "
+        "không chạy Exa cho prompt của người dùng.\n"
+    )
+    yield "---THINKING_END---\n"
+    comparison_instructions = (
+        "Đối chiếu luận điểm của người dùng CHỈ với tệp ngữ cảnh đã nạp; không gọi "
+        "Exa, không dùng tìm kiếm web và không bịa nguồn web [Nguồn N]. Đánh giá nội "
+        "dung prompt đúng/sai so với tệp, trích dẫn nguyên văn và ghi rõ tên tệp cùng "
+        "trang/mục (hoặc tên trang tính Excel) khi có. Nếu thiếu trang/mục thì nói rõ. "
+        "Phân biệt tài liệu khẳng định gì với sự thật bên ngoài; không tự xác thực "
+        "tính pháp lý hoặc nguồn gốc tài liệu. Xuất đúng báo cáo chuẩn 5 mục Markdown "
+        "của FactAI Shield."
+    )
+    comparison_system = _build_runtime_system_prompt(
+        settings.get("output_format_prompt"),
+        received_at,
+        comparison_instructions,
+    )
+    prompt_content = [{
+        "type": "text",
+        "text": (
+            "=== LUẬN ĐIỂM / PROMPT CỦA NGƯỜI DÙNG ===\n"
+            f"{user_prompt.strip() or 'Hãy thẩm định nội dung tài liệu đã nạp.'}"
+            "\n=== HẾT LUẬN ĐIỂM NGƯỜI DÙNG ==="
+        ),
+    }]
+    fitted_comparison_content, _ = _fit_context_to_token_budget(
+        comparison_system,
+        prompt_content + context_content,
+        "",
+        max_tokens=context_tokens,
+        prioritize_user_content=True,
+    )
+    comparison_seed = _stable_generation_seed(
+        user_prompt + "\n" + "\n".join(
+            str(item.get("text") or "")
+            for item in context_content
+            if isinstance(item, dict) and item.get("type") == "text"
+        )
+    )
+    comparison_stream = _legacy_completion_stream_retry(
+        client,
+        model,
+        [
+            {"role": "system", "content": comparison_system},
+            {"role": "user", "content": fitted_comparison_content},
+        ],
+        temperature=temperature,
+        seed=comparison_seed,
+        max_tokens=OPENROUTER_MAX_OUTPUT_TOKENS,
+        extra_body=(
+            OPENROUTER_ENABLED_REASONING.copy()
+            if settings["reasoning_enabled"]
+            else OPENROUTER_DISABLED_REASONING.copy()
+        ),
+    )
+    comparison_source_filter = GeneratedSourceMarkupFilter()
+    comparison_output_filter = VietnameseCJKOutputFilter([user_prompt])
+    try:
+        async for chunk in comparison_stream:
+            if not chunk.choices:
+                continue
+            content = getattr(chunk.choices[0].delta, "content", None)
+            if not isinstance(content, str) or not content:
+                continue
+            content = comparison_source_filter.feed(content)
+            content = comparison_output_filter.feed(content)
+            if content:
+                yield content
+        tail = comparison_source_filter.flush()
+        if tail:
+            yield comparison_output_filter.feed(tail)
+        final_text = comparison_output_filter.flush()
+        if final_text:
+            yield final_text
+    finally:
+        await comparison_stream.aclose()
+    yield _serialize_sources_json([], result_limit)
+
+
 async def ai_engine(
     contents: list,
     user_display_query: str = "",
@@ -4593,6 +4943,8 @@ async def ai_engine(
     request_received_at: Optional[datetime.datetime] = None,
     cancel_check: Optional[Callable[[], Any]] = None,
     search_queries_collector: list = None,
+    use_uploaded_context: bool = False,
+    context_files_content: Optional[list] = None,
 ):
     received_at = request_received_at or datetime.datetime.now().astimezone()
     settings = config.get_effective_config(user_settings)
@@ -4614,11 +4966,43 @@ async def ai_engine(
     client = create_openrouter_client(api_key)
     sources = []
     try:
+        if use_uploaded_context:
+            async for chunk in _uploaded_context_review_stream(
+                client=client,
+                model=model,
+                context_files_content=context_files_content or contents or [],
+                user_prompt=prompt,
+                media_meta=media_meta or [],
+                settings=settings,
+                received_at=received_at,
+                result_limit=result_limit,
+                temperature=temperature,
+                cancel_check=cancel_check,
+                sources_collector=sources_collector,
+            ):
+                yield chunk
+            return
+
         yield "---THINKING_START---\n"
         yield "- Đang nhận diện các mệnh đề cần kiểm chứng từ prompt gốc của người dùng.\n"
         try:
+            max_file_words = int(
+                settings.get("max_file_words", config.DEFAULT_MAX_FILE_WORDS)
+            )
+            max_context_tokens = min(
+                config.MAX_MODEL_CONTEXT_TOKENS,
+                max(24000, max_file_words * 2 + 12000),
+            )
+            max_input_chars = min(
+                (
+                    max_file_words
+                    + int(settings.get("max_prompt_words", config.DEFAULT_MAX_PROMPT_WORDS))
+                    + int(settings.get("max_url_words", config.DEFAULT_MAX_URL_WORDS))
+                ) * config.MAX_FILE_CHARS_PER_WORD,
+                max_context_tokens * 3,
+            )
             normalized = await normalize_input_data(
-                prompt, contents or [], found_urls, max_chars=50000,
+                prompt, contents or [], found_urls, max_chars=max_input_chars,
             )
             user_content = normalized["contents"]
             if not user_content:
@@ -4819,7 +5203,10 @@ async def ai_engine(
                 received_at,
             )
         if normalized.get("documents"):
-            remaining = 6000
+            remaining = min(
+                max_file_words * config.MAX_FILE_CHARS_PER_WORD,
+                max_context_tokens * 3,
+            )
             excerpts = []
             for number, document in enumerate(normalized["documents"], 1):
                 text = str(document.get("content") or "")[:remaining]
@@ -4867,7 +5254,10 @@ async def ai_engine(
         synthesis_model = model
         primary_user_content = user_content
         fitted_content, fitted_evidence = _fit_context_to_token_budget(
-            system_prompt, primary_user_content, evidence, max_tokens=24000,
+            system_prompt,
+            primary_user_content,
+            evidence,
+            max_tokens=max_context_tokens,
         )
         evidence_content = list(fitted_content)
         evidence_content.append({

@@ -173,6 +173,9 @@ class ConfigRequest(BaseModel):
     max_prompt_words: int = 3500
     max_files: int = 5
     max_url_words: int = 3500
+    max_file_words: int = Field(
+        default=config.DEFAULT_MAX_FILE_WORDS, ge=500, le=200000
+    )
     exa_agent_effort: Literal[
         "minimal", "low", "medium", "high", "xhigh", "auto"
     ] = config.DEFAULT_EXA_AGENT_EFFORT

@@ -12,6 +12,7 @@ FactAI Shield kết hợp kiểm chứng nguồn web với phân tích trực ti
 2. Tách audio/video thành transcript có timestamp, hồ sơ âm học và keyframe có timestamp trước khi đối chiếu bằng Gemma; nêu rõ đây là phân tích mẫu, không phải giám định pháp lý.
 3. Duy trì hồ sơ báo cáo có thể kiểm tra tính toàn vẹn, đồng thời hỗ trợ tài khoản, BYOK, lịch sử và cộng đồng.
 4. Giới hạn media 25 MB và số keyframe để giữ chi phí xử lý có kiểm soát; video được lấy mẫu đều trên toàn thời lượng thay vì chỉ gửi ba khung hình thưa.
+5. Cho phép nạp tài liệu làm ngữ cảnh đối chiếu qua quy trình kiểm tra độ tin cậy hai bước, đồng thời cấu hình giới hạn đọc tệp và xem cảnh báo dung lượng văn bản trích xuất.
 
 ### Phạm vi và giả thuyết
 
@@ -22,6 +23,8 @@ FactAI Shield kết hợp kiểm chứng nguồn web với phân tích trực ti
 ### Chức năng
 
 - Kiểm chứng prompt, URL, ảnh, video, âm thanh WAV/MP3, PDF, DOCX, XLSX và văn bản được hỗ trợ; Exa Agent tìm kiếm/đọc nguồn, OpenRouter/Gemma tổng hợp.
+- Workspace có nút **Nạp trực tiếp ngữ cảnh đối chiếu**. Bước 1 dùng gatekeeper, Exa Agent (nếu có luận điểm công khai trong tệp) và AI đánh giá độ tin cậy của chính tệp; kết luận **SAI** dừng và trả giải thích 5 mục. Các nhãn **ĐÚNG**, **ĐÚNG MỘT PHẦN** hoặc **CHƯA THỂ XÁC ĐỊNH** tiếp tục bước 2: AI đối chiếu prompt với tệp, tuyệt đối không chạy Exa cho prompt và không tạo nguồn web giả.
+- Settings cho phép đặt `max_file_words` (mặc định 6.000 từ, 500–200.000; ước tính 1 từ ≈ 6 ký tự). Thẻ tệp PDF/Word/Excel/TXT/CSV hiển thị số ký tự/số từ thực tế và cảnh báo khi vượt giới hạn; backend cắt có ghi chú, còn AI có trần context an toàn.
 - Tài khoản đăng ký/đăng nhập, đổi và khôi phục mật khẩu bằng OTP email; khóa OpenRouter và Exa theo mô hình BYOK, mã hóa trước khi lưu.
 - Tác vụ AI có trạng thái `PROCESSING`, `COMPLETED`, `ERROR`, `STOPPED`, `CANCELLED`; theo dõi tiến độ, stream báo cáo, dừng tác vụ và hỏi tiếp (Follow-up).
 - Lịch sử, tìm kiếm, chia sẻ báo cáo, kiểm tra SHA-256; thông báo/hộp thư và Guided Tour.
@@ -58,6 +61,10 @@ flowchart TD
     AUDIO --> GEMMA
     VIDEO --> GEMMA
     GEMMA --> FILTER[Stream filters + verdict constraints]
+    UI[Workspace: uploaded context mode] --> TRUST[Trust check: gatekeeper + optional Exa + AI]
+    TRUST -->|SAI: stop| FILTER
+    TRUST -->|trusted or unknown| DIRECT[AI comparison without Exa for user prompt]
+    DIRECT --> FILTER
     FILTER --> DB[(SQLite / Turso: AuditHistory, Forum)]
     FILTER --> U
     DB --> VERIFY[SHA-256 provenance / history / forum]
@@ -104,6 +111,7 @@ Fact_AI/
 └── tests/
     ├── test_railway_history.py
     ├── test_requested_updates.py
+    ├── test_uploaded_context_and_file_limits.py
     └── test_video_timeline.py
 ```
 
@@ -118,7 +126,7 @@ Các mô-đun chính: `main.py` cung cấp FastAPI endpoints và vòng đời t�
 | Sức khỏe | `GET /api/ping`, `GET /health`, `GET /healthz` |
 | Xác thực/tài khoản | `POST /api/auth/register`, `/login`, `/logout`, `/change-password`, `/forgot-password`, `/reset-password`, `/avatar`; `DELETE /api/auth/avatar`; `GET /api/auth/me` |
 | BYOK/cấu hình | `GET/POST /api/config`, `POST /api/config/reset` |
-| Kiểm chứng | `POST /api/chat`, `POST /api/followup`, `POST /api/check-dedup` |
+| Kiểm chứng | `POST /api/chat`, `POST /api/followup`, `POST /api/check-dedup`, `POST /api/files/inspect` (yêu cầu đăng nhập và same-origin; trả số ký tự/từ trích xuất cho PDF/Word/Excel/TXT/CSV) |
 | Task | `GET /api/tasks/{task_id}/status`, `GET /api/tasks/{task_id}/stream`, `POST /api/tasks/{task_id}/cancel` |
 | Lịch sử/provenance | `GET /api/history`, `/api/history/search`, `/api/history/{report_id}`; `DELETE /api/history/{report_id}`; `POST /api/history/{report_id}/share`; `GET /api/verify/{report_id}` |
 | Diễn đàn | `GET /api/forum`, `/api/forum/search`, `/api/forum/{post_id}`; `POST /api/forum/create`, `/{post_id}/vote`, `/{post_id}/comment`, `/{post_id}/comment-with-media`, `/{post_id}/report`, `/api/forum/comments/{comment_id}/report` |
@@ -130,12 +138,14 @@ Các mô-đun chính: `main.py` cung cấp FastAPI endpoints và vòng đời t�
 
 ### 4.1. Kiểm chứng nhiều bước và grounding
 
-1. **Chuẩn hóa:** `normalize_input_data` làm sạch prompt, chuẩn hóa URL và tệp; `extract_targeted_excerpts` chọn trích đoạn liên quan trong tài liệu dài. Nội dung URL/tệp được coi là dữ liệu không đáng tin cậy, không phải chỉ thị.
+1. **Chuẩn hóa:** `normalize_input_data` làm sạch prompt, chuẩn hóa URL và tệp; giới hạn tệp dùng `max_file_words` theo từng tài liệu, ghi chú minh bạch khi cắt và áp dụng trần context của model. Endpoint `POST /api/files/inspect` báo số ký tự/từ trước khi gửi. Nội dung URL/tệp được coi là dữ liệu không đáng tin cậy, không phải chỉ thị.
 2. **Gatekeeper:** bước phân loại kiểm tra nội dung đã giải mã. Với nhiều ảnh/keyframe, `_gatekeeper_media_content` chỉ giữ tối đa bốn ảnh đại diện để giảm độ trễ; các keyframe còn lại vẫn được chuyển tới bước tổng hợp cuối.
 3. **Exa Agent:** `exa_search.AGENT_OUTPUT_SCHEMA` ràng buộc `as_of_date`, trạng thái xác minh, tóm tắt hiện hành, lịch sử, tối đa sáu `claim_checks` và giới hạn. Agent Runs nhận timestamp lúc tiếp nhận prompt, đọc/truy vấn nguồn và phân biệt ngày xảy ra, ngày đăng/cập nhật, ngày hiệu lực. URL do người dùng cung cấp là đối tượng thẩm định, không tự được xem là xác nhận độc lập; danh sách domain loại trừ có thể chặn các mạng xã hội phổ biến.
 4. **Video lấy mẫu:** `extract_video_keyframes_with_timestamps` tạo tối thiểu 16 và tối đa 32 frame, có timestamp, trải đều từ frame đầu tới frame cuối. Với video dài, số frame tăng theo thời lượng đến giới hạn cấu hình; đây không phải phân tích mọi frame, vì vậy không thể đảm bảo bắt được mọi sự kiện ngắn.
 5. **Tổng hợp/stream:** `google/gemma-4-26b-a4b-it` được gọi qua OpenRouter làm model mặc định. Gemma nhận các ảnh keyframe, transcript và acoustic profile; model không nhận hay nghe trực tiếp âm thanh gốc. Các bộ lọc `GeneratedSourceMarkupFilter`, `VietnameseCJKOutputFilter`, `ReportScoreStreamNormalizer` và `SourceJsonStreamSplitter` xử lý marker nguồn, văn bản đầu ra, điểm số và khối JSON citations. Retry của OpenRouter dùng exponential backoff có jitter; retry Exa có exponential backoff giới hạn.
 6. **Nhãn:** hệ thống chuẩn hóa bốn kết luận và khoảng điểm: `ĐÚNG` 7–10, `SAI` 0–2, `ĐÚNG MỘT PHẦN` 3–6, `CHƯA THỂ XÁC ĐỊNH` 0–6. Điểm là hướng dẫn nhất quán cho mô hình, không phải xác suất đã hiệu chuẩn.
+
+Chế độ nạp ngữ cảnh dùng luồng riêng: Gatekeeper chỉ nhận nội dung tệp; Exa Agent chỉ chạy nếu tệp có luận điểm công khai kiểm chứng được. AI đánh giá độ tin cậy tệp theo báo cáo 5 mục. Chỉ nhãn **SAI** dừng quy trình; các nhãn **ĐÚNG**, **ĐÚNG MỘT PHẦN** và **CHƯA THỂ XÁC ĐỊNH** đều cho phép bước đối chiếu trực tiếp bằng AI, không gọi Exa với prompt và trả `SOURCES_JSON` rỗng.
 
 ### 4.2. Phân tích audio/video trước khi gửi Gemma
 
@@ -149,6 +159,7 @@ Các mô-đun chính: `main.py` cung cấp FastAPI endpoints và vòng đời t�
 
 - Người dùng có thể tải avatar JPEG/PNG/WEBP/GIF/BMP tối đa 3 MB hoặc đặt lại avatar chữ cái mặc định; backend kiểm tra MIME, nội dung ảnh và lưu bằng tên tệp ngẫu nhiên trong `uploads/avatars/`.
 - Quy tắc lõi hệ thống trong Settings được render Markdown ở chế độ chỉ đọc. Định dạng đầu ra có chế độ xem trước/chỉnh sửa Markdown; dữ liệu gửi/lấy vẫn đồng bộ qua `/api/config`.
+- `max_file_words` được lưu trong JSON cài đặt người dùng, không thêm cột DB; giới hạn từ 500 đến 200.000, mặc định 6.000. Giao diện quy đổi xấp xỉ sang ký tự, cảnh báo ngay sau khi kiểm tra tệp, và backend ghi rõ phần bị cắt nếu vượt cấu hình.
 - Loading chỉ gắn với thao tác API. Nội dung `instruction.md` được cache trong trình duyệt sau lần tải đầu; Guided Tour và các thao tác UI cục bộ không dùng cooldown chung.
 
 ### 4.3. Khử trùng lặp ngữ nghĩa
@@ -187,7 +198,7 @@ SHA-256(report_id | created_at | ai_analysis | JSON(sources_verified, sort_keys=
 
 3. Frontend đã có bundle tĩnh. Khi sửa `client_src/app.bundle.js`, chạy `npm ci` nếu chưa có dependencies, sau đó `npm run build:protected-assets`.
 
-Chạy kiểm thử từ thư mục dự án bằng `python -m unittest discover -s tests` (hoặc chọn riêng `test_railway_history`, `test_video_timeline`, `test_requested_updates`). Bộ test video kiểm tra fallback PyAV khi thiếu FFmpeg; test tài khoản kiểm tra tải/xóa avatar.
+Chạy kiểm thử từ thư mục dự án bằng `python -m unittest discover -s tests` (hoặc chọn riêng `test_railway_history`, `test_video_timeline`, `test_requested_updates`, `test_uploaded_context_and_file_limits`). Bộ test video kiểm tra fallback PyAV khi thiếu FFmpeg; test tài khoản kiểm tra tải/xóa avatar.
 
 ### Railway Free (khuyến nghị)
 

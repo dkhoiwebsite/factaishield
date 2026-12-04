@@ -46,14 +46,24 @@ Xem [video hướng dẫn lấy Exa API Key](/static/videos/huong-dan-lay-key-ex
 
 ### Giới Hạn & Quota
 
-Tab này chứa giới hạn xử lý prompt, tệp và URL.
+Tab này chứa giới hạn xử lý prompt, tệp và URL. **Giới hạn từ tệp đọc tối đa**
+(`max_file_words`, mặc định 6.000 từ, trong khoảng 500–200.000) áp dụng cho nội dung
+trích xuất từ từng tài liệu; hệ thống cũng hiển thị mức ký tự ước tính (1 từ ≈ 6 ký
+tự). Khi gửi, nội dung vượt giới hạn được cắt có ghi chú. Dưới thẻ PDF/Word/Excel/TXT/CSV
+trong Workspace có số ký tự và số từ trích xuất thực tế. Nếu thẻ có cảnh báo vượt giới
+hạn, hãy tăng mức này tại **Cấu hình hệ thống → Giới Hạn & Quota** hoặc rút gọn tệp;
+phần vượt giới hạn có thể không được AI đọc và làm giảm độ chính xác.
 
 ## 3. Bắt đầu kiểm duyệt trong Workspace
 
 1. Mở **Kiểm duyệt dữ liệu** hoặc nút mở Workspace.
 2. Nhập một tuyên bố cụ thể, câu hỏi về báo cáo hoặc URL; đính kèm tệp nếu cần.
-3. Nhấn **Kiểm Duyệt**. Không gửi nhiều lần khi tác vụ đang chạy; dùng **Dừng tạo** nếu cần hủy.
+3. Nếu muốn dùng tài liệu tải lên làm nguồn đối chiếu trực tiếp, bật nút **Nạp trực tiếp ngữ cảnh đối chiếu** cạnh nút Camera. Banner sẽ nhắc đính kèm ít nhất một tệp; nếu bật mà chưa có tệp, Workspace sẽ cảnh báo và không gửi yêu cầu.
+4. Nhấn **Kiểm Duyệt**. Không gửi nhiều lần khi tác vụ đang chạy; dùng **Dừng tạo** nếu cần hủy.
 4. Đọc nhãn, phần giải thích và nguồn grounding. Kết quả tổng hợp của Exa Agent không thay thế việc mở nguồn gốc; URL người dùng gửi chỉ là đối tượng thẩm định, không phải xác nhận độc lập.
+
+Với chế độ nạp ngữ cảnh, quy trình có hai bước: (1) Exa Agent (nếu tệp chứa luận điểm công khai) và AI kiểm tra độ tin cậy của chính nội dung tệp; tài liệu nội bộ không có bằng chứng công khai mặc định là **CHƯA THỂ XÁC ĐỊNH**. Nếu tệp bị kết luận **SAI**, hệ thống dừng và giải thích theo báo cáo 5 mục, không đối chiếu prompt. Nếu kết luận **ĐÚNG**, **ĐÚNG MỘT PHẦN** hoặc **CHƯA THỂ XÁC ĐỊNH**, tệp được xem là đủ tin cậy để sang bước 2; AI đối chiếu prompt trực tiếp với tệp, không chạy Exa cho prompt và phải nêu trang/mục khi có. Không có nguồn web giả tạo trong bước 2.
+
 5. Với câu hỏi tiếp nối, dùng chức năng hỏi đáp sâu trong báo cáo; hệ thống chạy Exa Agent mới ở effort `low` và có thể kế thừa run trước nếu có mã run.
 
 Nếu gửi URL, hệ thống yêu cầu Exa Agent đọc và thẩm định URL đó rồi đối chiếu với nguồn độc lập khác khi có thể. Việc người dùng đưa một URL không tự biến URL đó thành nguồn xác nhận độc lập.
@@ -87,7 +97,7 @@ Nếu gửi URL, hệ thống yêu cầu Exa Agent đọc và thẩm định URL
 
 ## 6. Guided Tour
 
-Mở **Hướng dẫn sử dụng** → **Bắt đầu hướng dẫn**. Tour đi theo thứ tự: (1) Tổng quan và Topbar, (2) Trang chủ — thử nhanh, (3) Sidebar, (4) Workspace, (5) Diễn đàn, (6) Lịch sử, Cài đặt và khu vực tài khoản. Trên điện thoại, tour tự mở Sidebar; khi mở từng modal, tour đi từ tổng quan đến các điều khiển bên trong. Nền giao diện được khóa để tránh bấm gửi, xóa hoặc sửa dữ liệu; dùng **Trước**, **Tiếp**, **Thoát** hoặc phím `Esc` để điều khiển. Khi thoát/hoàn tất, trạng thái giao diện ban đầu được khôi phục.
+Mở **Hướng dẫn sử dụng** → **Bắt đầu hướng dẫn**. Tour đi theo thứ tự: (1) Tổng quan và Topbar, (2) Trang chủ — thử nhanh, (3) Sidebar, (4) Workspace (bao gồm nút nạp ngữ cảnh và số ký tự tệp), (5) Diễn đàn, (6) Lịch sử, Cài đặt và khu vực tài khoản (bao gồm `max_file_words`). Trên điện thoại, tour tự mở Sidebar; khi mở từng modal, tour đi từ tổng quan đến các điều khiển bên trong. Nền giao diện được khóa để tránh bấm gửi, xóa hoặc sửa dữ liệu; dùng **Trước**, **Tiếp**, **Thoát** hoặc phím `Esc` để điều khiển. Khi thoát/hoàn tất, trạng thái giao diện ban đầu được khôi phục.
 
 ## 7. An toàn và giới hạn
 

@@ -70,6 +70,9 @@ AI_STREAM_IDLE_TIMEOUT_SECONDS = max(
 DEFAULT_MAX_PROMPT_WORDS = 3500
 DEFAULT_MAX_FILES = 5
 DEFAULT_MAX_URL_WORDS = 3500
+DEFAULT_MAX_FILE_WORDS = 6000
+MAX_FILE_CHARS_PER_WORD = 6
+MAX_MODEL_CONTEXT_TOKENS = 48000
 
 LEGACY_DEFAULT_MODEL_IDS = frozenset({
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
@@ -473,6 +476,7 @@ def get_system_default_config() -> dict:
         "max_prompt_words": DEFAULT_MAX_PROMPT_WORDS,
         "max_files": DEFAULT_MAX_FILES,
         "max_url_words": DEFAULT_MAX_URL_WORDS,
+        "max_file_words": DEFAULT_MAX_FILE_WORDS,
         "max_audio_words": DEFAULT_MAX_AUDIO_WORDS,
         "audio_transcription_language": AUDIO_TRANSCRIPTION_LANGUAGE,
         "audio_max_duration_seconds": AUDIO_MAX_DURATION_SECONDS,

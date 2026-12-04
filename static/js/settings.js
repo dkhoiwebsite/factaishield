@@ -14,9 +14,11 @@
         output_format_prompt: "cfgOutputFormatPrompt",
         max_prompt_words: "cfgMaxPromptWords",
         max_files: "cfgMaxFiles",
-        max_url_words: "cfgMaxUrlWords"
+        max_url_words: "cfgMaxUrlWords",
+        max_file_words: "cfgMaxFileWords"
     };
     let latestConfigSettings = {};
+    const maxFileCharsPerWord = 6;
     const markdownTags = new Set([
         "A", "BLOCKQUOTE", "BR", "CODE", "DEL", "EM", "H1", "H2", "H3",
         "H4", "H5", "H6", "HR", "LI", "OL", "P", "PRE", "S", "STRONG",
@@ -111,6 +113,18 @@
         if (heroModel) heroModel.textContent = modelName;
     }
 
+    function updateMaxFileWordsHint(value) {
+        const hint = document.getElementById("cfgMaxFileWordsChars");
+        if (!hint) return;
+        const words = Number.parseInt(
+            value ?? document.getElementById("cfgMaxFileWords")?.value,
+            10
+        );
+        hint.textContent = Number.isFinite(words) && words > 0
+            ? `≈ ${new Intl.NumberFormat("vi-VN").format(words * maxFileCharsPerWord)} ký tự (ước tính)`
+            : `1 từ ≈ ${maxFileCharsPerWord} ký tự`;
+    }
+
     function renderTrialKeyStatus(settings) {
         const remaining = Number(settings.trial_remaining ?? 0);
         const maximum = Number(settings.trial_max_uses ?? 2);
@@ -138,6 +152,7 @@
     window.loadConfig = async function loadConfig() {
         const settings = await requestConfig("/api/config");
         latestConfigSettings = settings;
+        window.syncClientLimits?.(settings);
         settings.model = settings.model || defaultModel;
         if (settings.exa_exclude_domains === undefined) {
             settings.exa_exclude_domains = defaultExaExcludeDomains;
@@ -163,6 +178,7 @@
         setOutputFormatMode(false);
         syncModelLabels(settings.model);
         renderTrialKeyStatus(settings);
+        updateMaxFileWordsHint(settings.max_file_words);
         return settings;
     };
 
@@ -199,6 +215,11 @@
                     throw new Error("Các giá trị giới hạn phải là số nguyên dương.");
                 }
             }
+            settings.max_file_words = Number.parseInt(settings.max_file_words, 10);
+            if (!Number.isFinite(settings.max_file_words) ||
+                settings.max_file_words < 500 || settings.max_file_words > 200000) {
+                throw new Error("Giới hạn từ tệp phải nằm trong khoảng 500 đến 200.000.");
+            }
             for (const key of ["exa_max_results", "exa_agent_timeout_seconds"]) {
                 settings[key] = Number.parseInt(settings[key], 10);
             }
@@ -225,6 +246,7 @@
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(settings)
             });
+            window.syncClientLimits?.(settings);
             renderPromptPreview(
                 document.getElementById("cfgOutputFormatPreview"),
                 settings.output_format_prompt
@@ -286,5 +308,10 @@
                 event.currentTarget.value
             )
         );
+        document.getElementById("cfgMaxFileWords")?.addEventListener(
+            "input",
+            event => updateMaxFileWordsHint(event.currentTarget.value)
+        );
+        updateMaxFileWordsHint();
     });
 })();

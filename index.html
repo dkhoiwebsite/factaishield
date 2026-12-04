@@ -2180,6 +2180,49 @@
 
         /* Attachments Preview */
         .attachments-preview { display: flex; flex-wrap: wrap; gap: 8px; max-height: 260px; overflow-y: auto; margin-bottom: 4px; }
+        .uploaded-context-banner {
+            border: 1px solid color-mix(in srgb, var(--accent-cyan) 48%, var(--border));
+            border-radius: 9px;
+            background: color-mix(in srgb, var(--accent-cyan) 10%, var(--bg-card));
+            color: var(--text-primary);
+            padding: 8px 11px;
+            font-size: 0.78rem;
+            line-height: 1.45;
+        }
+        .uploaded-context-banner[hidden] { display: none; }
+        .icon-btn.uploaded-context-toggle[aria-pressed="true"] {
+            color: var(--accent-cyan);
+            border-color: var(--accent-cyan);
+            background: color-mix(in srgb, var(--accent-cyan) 14%, var(--bg-card));
+            box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-cyan) 18%, transparent);
+        }
+        .file-preview-item {
+            display: flex;
+            flex: 0 1 280px;
+            flex-direction: column;
+            min-width: 0;
+            gap: 4px;
+        }
+        .file-content-stats {
+            color: var(--text-secondary);
+            font-size: 0.68rem;
+            line-height: 1.4;
+            overflow-wrap: anywhere;
+            padding: 0 3px;
+        }
+        .file-content-stats.is-warning {
+            color: var(--accent-rose);
+        }
+        .file-content-stats .file-limit-badge {
+            display: inline-block;
+            margin-top: 2px;
+            color: var(--accent-rose);
+            font-weight: 700;
+        }
+        @media (max-width: 560px) {
+            .file-preview-item { flex-basis: 100%; max-width: 100%; }
+            .uploaded-context-banner { font-size: 0.74rem; }
+        }
         .image-preview-container {
             position: relative;
             display: inline-flex; flex-direction: column;
@@ -6990,6 +7033,9 @@
     <div class="input-container floating-dock-container" id="inputContainer">
         <div class="input-box floating-dock-box">
             <div class="attachments-preview" id="previews"></div>
+            <div class="uploaded-context-banner" id="uploadedContextBanner" role="status" aria-live="polite" hidden>
+                Đang dùng tệp đính kèm làm ngữ cảnh đối chiếu trực tiếp thay cho tìm kiếm Exa cho câu hỏi chính. Hãy đính kèm ít nhất một tệp có nội dung cần đối chiếu.
+            </div>
             <textarea id="userInput" placeholder="Nhập câu hỏi, dán link hoặc tệp tin để kiểm duyệt với tìm kiếm web..." oninput="autoDetectAndCleanLinks(this)"></textarea>
             <div class="input-actions">
                 <div class="btn-group">
@@ -6998,6 +7044,9 @@
                     </button>
                     <button type="button" class="icon-btn" title="Chụp ảnh trực tiếp từ Camera" onclick="openCamera()" aria-label="Chụp ảnh từ camera">
                         <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h3l2-3h6l2 3h3a2 2 0 0 1 2 2v10H2V9a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="4"/></svg>
+                    </button>
+                    <button type="button" class="icon-btn uploaded-context-toggle" id="toggleUploadedContextBtn" title="Bật/tắt nạp trực tiếp ngữ cảnh đối chiếu" aria-label="Nạp trực tiếp ngữ cảnh đối chiếu" aria-pressed="false" onclick="toggleUploadedContextMode()">
+                        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5v-15Z"/><path d="M4 5.5v15A2.5 2.5 0 0 1 6.5 18H20M8 7h8M8 10h8M8 13h5"/></svg>
                     </button>
                     <input type="file" id="fileInput" multiple accept="image/*,video/*,audio/wav,audio/mpeg,application/pdf,application/x-pdf,.wav,.mp3,.pdf,.docx,.doc,.xlsx,.xls,.txt,.csv" style="display:none" onchange="filesSelected(event)">
                 </div>
@@ -7836,6 +7885,11 @@
                     <div class="form-group">
                         <label for="cfgMaxUrlWords">GIỚI HẠN TỪ URL</label>
                         <input type="number" id="cfgMaxUrlWords" class="form-control">
+                    </div>
+                    <div class="form-group">
+                        <label for="cfgMaxFileWords">GIỚI HẠN TỪ TỆP ĐỌC TỐI ĐA</label>
+                        <input type="number" id="cfgMaxFileWords" class="form-control" min="500" max="200000" step="100" oninput="updateMaxFileWordsHint(this.value)">
+                        <small class="form-hint" id="cfgMaxFileWordsChars">≈ 36.000 ký tự</small>
                     </div>
                 </div>
             </div>

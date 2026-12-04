@@ -1024,6 +1024,9 @@ def save_user_custom_settings(db: Session, user_id: str, new_settings: dict) -> 
         "max_prompt_words": int(new_settings.get("max_prompt_words", config.DEFAULT_MAX_PROMPT_WORDS)),
         "max_files": int(new_settings.get("max_files", config.DEFAULT_MAX_FILES)),
         "max_url_words": int(new_settings.get("max_url_words", config.DEFAULT_MAX_URL_WORDS)),
+        "max_file_words": int(
+            new_settings.get("max_file_words", config.DEFAULT_MAX_FILE_WORDS)
+        ),
         "exa_agent_effort": new_settings.get(
             "exa_agent_effort", config.DEFAULT_EXA_AGENT_EFFORT
         ),

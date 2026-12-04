@@ -386,6 +386,7 @@ class SecurityAndRateLimitMiddleware(BaseHTTPMiddleware):
         same_origin_protected_paths = (
             path in {
                 "/api/chat",
+                "/api/files/inspect",
                 "/api/followup",
                 "/api/history",
                 "/api/notifications",
@@ -2784,7 +2785,7 @@ def process_uploaded_file(file_name: str, content: bytes, content_type: str) -> 
                     "bản PDF khác để phân tích đầy đủ.]"
                 ))
 
-            extracted_text = pdf_text[:1500] or (
+            extracted_text = pdf_text or (
                 f"[Tệp PDF {safe_name}; "
                 f"{len(page_image_parts)} ảnh trang đã trích xuất để phân tích thị giác.]"
                 if page_image_parts
@@ -2858,6 +2859,95 @@ def truncate_words(text: str, max_words: int) -> str:
     return text
 
 
+def _countable_file_text(filename: str, parts: list, extracted_text: str) -> str:
+    if os.path.splitext(filename)[1].lower() != ".pdf":
+        return str(extracted_text or "")
+    for part in parts:
+        if not isinstance(part, dict) or part.get("type") != "text":
+            continue
+        match = re.search(
+            r"--- NỘI DUNG TỆP PDF \([^\r\n]*\) ---\s*(.*?)\s*"
+            r"--- KẾT THÚC TỆP PDF ---",
+            str(part.get("text") or ""),
+            re.DOTALL,
+        )
+        if match:
+            body = match.group(1).strip()
+            return "" if body == "[Không có lớp văn bản PDF đọc được.]" else body
+    return ""
+
+
+def _limit_uploaded_document(
+    parts: list,
+    extracted_text: str,
+    filename: str,
+    max_file_words: int,
+) -> tuple:
+    source_text = str(extracted_text or "")
+    words = source_text.split()
+    max_chars = max_file_words * config.MAX_FILE_CHARS_PER_WORD
+    if len(words) <= max_file_words and len(source_text) <= max_chars:
+        return parts, source_text
+
+    limited_text = " ".join(words[:max_file_words])
+    if len(limited_text) > max_chars:
+        limited_text = limited_text[:max_chars].rsplit(" ", 1)[0].rstrip()
+    notice = (
+        f"\n\n[HỆ THỐNG]: Đã giới hạn nội dung tệp {filename} ở tối đa "
+        f"{max_file_words:,} từ hoặc {max_chars:,} ký tự; bản trích xuất ban đầu "
+        f"có {len(words):,} từ và {len(source_text):,} ký tự."
+    )
+    for part in parts:
+        if (
+            isinstance(part, dict)
+            and part.get("type") == "text"
+            and source_text
+            and source_text in str(part.get("text") or "")
+        ):
+            part["text"] = str(part["text"]).replace(
+                source_text, limited_text + notice, 1
+            )
+    return parts, limited_text + notice
+
+
+@app.post("/api/files/inspect")
+async def inspect_uploaded_file(
+    file: UploadFile = File(...),
+    user: Optional[dict] = Depends(get_current_user_dependency),
+):
+    if not user:
+        raise HTTPException(
+            status_code=401,
+            detail="Vui lòng đăng nhập để kiểm tra nội dung tệp.",
+        )
+
+    filename = os.path.basename((file.filename or "").replace("\\", "/"))
+    extension = os.path.splitext(filename)[1].lower()
+    if extension not in {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".txt", ".csv"}:
+        raise HTTPException(
+            status_code=415,
+            detail="Chỉ hỗ trợ kiểm tra PDF, Word, Excel, TXT và CSV.",
+        )
+
+    contents = await file.read()
+    if not contents:
+        raise HTTPException(status_code=400, detail="Tệp tải lên đang rỗng.")
+    parts, extracted_text = await anyio.to_thread.run_sync(
+        process_uploaded_file,
+        filename,
+        contents,
+        file.content_type or "",
+    )
+    text = _countable_file_text(filename, parts, extracted_text)
+    return {
+        "filename": filename,
+        "char_count": len(text),
+        "word_count": len(text.split()),
+        "has_text": bool(text.strip()),
+        "is_scanned_pdf": extension == ".pdf" and len(text.strip()) < 80,
+    }
+
+
 def _persist_chat_status(
     report_id: str,
     status_value: str,
@@ -2916,6 +3006,7 @@ async def chat_endpoint(
     url_titles: str = Form("[]"),
     report_id: str = Form(""),
     reused_media: str = Form("[]"),
+    use_uploaded_context: str = Form("false"),
     benchmark_api_key: str = Form(""),
     files: List[UploadFile] = File(None),
 ):
@@ -3018,6 +3109,27 @@ async def chat_endpoint(
         max_files = user_cfg.get("max_files", 5)
         max_url_words = user_cfg.get("max_url_words", 3500)
         max_audio_words = user_cfg.get("max_audio_words", 3500)
+        max_file_words = int(
+            user_cfg.get("max_file_words", config.DEFAULT_MAX_FILE_WORDS)
+        )
+        use_uploaded_context = str(use_uploaded_context).strip().lower() in {
+            "true", "1", "yes", "on"
+        }
+
+        try:
+            parsed_reused_media = json.loads(reused_media) if reused_media else []
+        except Exception:
+            parsed_reused_media = []
+        if not isinstance(parsed_reused_media, list):
+            parsed_reused_media = []
+        if use_uploaded_context and not files and not parsed_reused_media:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Hãy đính kèm ít nhất một tệp ngữ cảnh hoặc tắt chế độ "
+                    "Nạp trực tiếp ngữ cảnh đối chiếu trước khi gửi."
+                ),
+            )
 
         raw_prompt_text = core.clean_existing_sources_block(prompt.strip())
         raw_prompt_text = core.deduplicate_text_urls(raw_prompt_text)
@@ -3030,6 +3142,7 @@ async def chat_endpoint(
             raise HTTPException(status_code=400, detail=f"Chỉ cho phép tải lên tối đa {max_files} tệp cùng lúc.")
 
         context_data = []
+        context_files_content = []
         user_display_parts = []
         media_metadata_list = []
         crawled_url_text = ""
@@ -3061,7 +3174,7 @@ async def chat_endpoint(
             if canon not in raw_prompt_text.lower():
                 user_display_parts.append(u)
 
-        if clean_parsed_urls:
+        if clean_parsed_urls and not use_uploaded_context:
             crawled_dict = await anyio.to_thread.run_sync(
                 core.scrape_urls_parallel,
                 clean_parsed_urls,
@@ -3071,11 +3184,6 @@ async def chat_endpoint(
             crawled_url_text = "\n\n".join(crawled_results)
             url_text_limited = truncate_words(crawled_url_text, max_url_words)
             context_data.append(url_text_limited)
-
-        try:
-            parsed_reused_media = json.loads(reused_media) if reused_media else []
-        except Exception:
-            parsed_reused_media = []
 
         if parsed_reused_media:
             for m in parsed_reused_media:
@@ -3106,7 +3214,15 @@ async def chat_endpoint(
                     processed_parts, new_extracted_txt = await anyio.to_thread.run_sync(
                         process_uploaded_file, filename, file_bytes, c_type
                     )
+                    if media_type == "document":
+                        processed_parts, new_extracted_txt = _limit_uploaded_document(
+                            processed_parts,
+                            new_extracted_txt,
+                            filename,
+                            max_file_words,
+                        )
                     context_data.extend(processed_parts)
+                    context_files_content.extend(processed_parts)
 
                     if media_type == "audio" and new_extracted_txt:
                         new_extracted_txt = truncate_words(new_extracted_txt, max_audio_words)
@@ -3115,7 +3231,8 @@ async def chat_endpoint(
                         "type": media_type,
                         "file_url": file_url,
                         "filename": filename,
-                        "extracted_text": new_extracted_txt[:1500] if new_extracted_txt else extracted_txt[:1500]
+                        "extracted_text": new_extracted_txt[:1500] if new_extracted_txt else extracted_txt[:1500],
+                        "use_uploaded_context": use_uploaded_context,
                     })
 
         if files:
@@ -3149,7 +3266,15 @@ async def chat_endpoint(
                 processed_parts, extracted_txt = await anyio.to_thread.run_sync(
                     process_uploaded_file, safe_filename, file_bytes, c_type
                 )
+                if media_type == "document":
+                    processed_parts, extracted_txt = _limit_uploaded_document(
+                        processed_parts,
+                        extracted_txt,
+                        original_filename,
+                        max_file_words,
+                    )
                 context_data.extend(processed_parts)
+                context_files_content.extend(processed_parts)
 
                 if media_type == "audio" and extracted_txt:
                     extracted_txt = truncate_words(extracted_txt, max_audio_words)
@@ -3158,7 +3283,8 @@ async def chat_endpoint(
                     "type": media_type,
                     "file_url": f"/uploads/{unique_filename}",
                     "filename": original_filename,
-                    "extracted_text": extracted_txt[:1500] if extracted_txt else ""
+                    "extracted_text": extracted_txt[:1500] if extracted_txt else "",
+                    "use_uploaded_context": use_uploaded_context,
                 })
 
         final_report_id = report_id.strip() if report_id and report_id.strip() else f"fact_{int(datetime.datetime.now().timestamp())}_{random.randint(100, 999)}"
@@ -3188,10 +3314,22 @@ async def chat_endpoint(
                                 process_uploaded_file, om.get("filename", "file"), fb, ""
                             )
                             context_data.extend(pp)
-                            media_metadata_list.append(om)
+                            context_files_content.extend(pp)
+                            media_metadata_list.append({
+                                **om,
+                                "use_uploaded_context": use_uploaded_context,
+                            })
 
         if not context_data:
             raise HTTPException(status_code=400, detail="Không có dữ liệu đầu vào để phân tích.")
+        if use_uploaded_context and not context_files_content:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Không thể đọc nội dung tệp ngữ cảnh đã chọn. Hãy tải lại tệp "
+                    "hoặc tắt chế độ Nạp trực tiếp ngữ cảnh đối chiếu."
+                ),
+            )
 
         clean_user_display = core.deduplicate_text_urls("\n".join(user_display_parts).strip()) or (
             media_metadata_list[0]["filename"] if media_metadata_list else "Kiểm duyệt dữ liệu"
@@ -3303,8 +3441,21 @@ async def chat_endpoint(
                     await _apply_trial_shared_key_cooldown()
 
                 trial_pipeline_started = trial_use_consumed
+
+                def cancellation_requested() -> bool:
+                    state = task_manager.get_task_status(final_report_id)
+                    return bool(
+                        state
+                        and state.get("status") in {
+                            config.TASK_STATUS_STOPPED,
+                            config.TASK_STATUS_CANCELLED,
+                        }
+                    )
+
                 ai_generator = core.ai_engine(
                     contents=context_data,
+                    context_files_content=context_files_content,
+                    use_uploaded_context=use_uploaded_context,
                     user_display_query=clean_user_display,
                     media_meta=media_metadata_list,
                     report_id=final_report_id,
@@ -3313,12 +3464,15 @@ async def chat_endpoint(
                     user_settings=user_cfg,
                     user_id=user_id,
                     username=username,
-                    sources_collector=source_collector
+                    sources_collector=source_collector,
+                    cancel_check=cancellation_requested,
                 )
 
                 thinking_open = False
                 async for chunk in _iterate_with_keepalive(ai_generator):
                     if chunk is None:
+                        if cancellation_requested():
+                            break
                         if thinking_open:
                             yield "\n"
                         continue

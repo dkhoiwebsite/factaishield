@@ -1,0 +1,356 @@
+import asyncio
+import json
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import httpx
+
+import auth
+import config
+import core
+import database
+import main
+import schemas
+
+
+def _report(verdict: str, badge: str, score: int) -> str:
+    return (
+        "# 🛡️ BÁO CÁO KIỂM DUYỆT THÔNG TIN - FACTAI SHIELD\n"
+        "> 📊 **ĐÁNH GIÁ TỔNG QUAN**\n"
+        f"> - **Kết luận chung:** {badge} [{verdict}]\n"
+        f"> - **Thang điểm độ tin cậy:** ⭐ **{score}/10**\n"
+        "### 📥 1. TỔNG QUAN DỮ LIỆU ĐẦU VÀO\nNội dung đầu vào.\n"
+        "### 🔎 2. PHÂN TÍCH VÀ ĐỐI CHIẾU\nPhân tích bằng chứng.\n"
+        "### 🔵 3. ĐÚNG Ở ĐÂU / SAI Ở ĐÂU\nCác phần được đối chiếu.\n"
+        "### 📊 4. CƠ SỞ ĐIỂM SỐ & RỦI RO\nCơ sở đánh giá.\n"
+        "### 🛡️ 5. KHUYẾN NGHỊ\nKhuyến nghị phù hợp.\n"
+    )
+
+
+class UploadedContextReviewTests(unittest.IsolatedAsyncioTestCase):
+    async def _run_context_case(
+        self,
+        verdict: str,
+        badge: str,
+        score: int,
+        public_claim: bool = True,
+    ):
+        prompt = "PROMPT_PRIVATE_USER_CLAIM"
+        context = (
+            "--- NỘI DUNG TỆP (report.txt) ---\n"
+            "Tài liệu công bố số liệu năm 2025.\n"
+            "--- KẾT THÚC TỆP ---"
+        )
+        plan = {
+            "decision": "allow",
+            "category": "",
+            "is_checkable": True,
+            "agent_query": "Kiểm chứng số liệu công bố năm 2025" if public_claim else "",
+            "atomic_claims": ["Số liệu công bố năm 2025"] if public_claim else [],
+            "is_time_sensitive": False,
+        }
+        source = {
+            "field": "số liệu năm 2025",
+            "citations": [{
+                "url": "https://example.com/report",
+                "title": "Báo cáo công khai",
+            }],
+        }
+        exa_mock = AsyncMock(return_value={
+            "run_id": "exa-context-run",
+            "structured": {"verification_status": "verified"},
+            "text": "Bằng chứng công khai",
+            "grounding": [source],
+        })
+        ai_messages = []
+        trust_report = _report(verdict, badge, score)
+        comparison_report = _report("ĐÚNG", "🟢", 8)
+
+        def fake_stream(_client, _model, messages, **_kwargs):
+            ai_messages.append(messages)
+            report = trust_report if len(ai_messages) == 1 else comparison_report
+
+            async def stream():
+                yield SimpleNamespace(choices=[SimpleNamespace(
+                    delta=SimpleNamespace(content=report)
+                )])
+
+            return stream()
+
+        with (
+            patch.object(core, "create_openrouter_client", return_value=object()),
+            patch.object(
+                core,
+                "gatekeeper_and_planning",
+                new=AsyncMock(return_value=plan),
+            ) as gatekeeper,
+            patch.object(core.exa_search, "run_exa_agent", new=exa_mock),
+            patch.object(core, "_legacy_completion_stream_retry", side_effect=fake_stream),
+        ):
+            chunks = [
+                chunk async for chunk in core.ai_engine(
+                    contents=[{"type": "text", "text": "PROMPT MUST NOT BE HERE"}],
+                    context_files_content=[{"type": "text", "text": context}],
+                    use_uploaded_context=True,
+                    raw_prompt=prompt,
+                    media_meta=[{"type": "document", "filename": "report.txt"}],
+                    user_settings={
+                        "api_key": "test-key",
+                        "exa_api_key": "test-exa-key",
+                    },
+                )
+            ]
+
+        return "".join(chunks), ai_messages, exa_mock, gatekeeper, prompt
+
+    async def test_false_context_stops_before_prompt_comparison(self):
+        output, messages, exa, _gatekeeper, prompt = await self._run_context_case(
+            "SAI", "🔴", 1
+        )
+
+        self.assertEqual(len(messages), 1)
+        self.assertEqual(exa.await_count, 1)
+        self.assertNotIn(prompt, json.dumps(messages[0], ensure_ascii=False))
+        self.assertIn("Ngữ cảnh được nạp bị phát hiện SAI", output)
+        self.assertIn("từ chối", output.lower())
+        self.assertNotIn("được xem là nguồn đủ tin cậy", output)
+        self.assertIn("### 📥 1.", output)
+        self.assertIn("### 🛡️ 5.", output)
+        self.assertIn("---SOURCES_JSON---", output)
+
+    async def test_unknown_partial_and_true_contexts_continue_without_prompt_exa(self):
+        cases = [
+            ("CHƯA THỂ XÁC ĐỊNH", "🟡", 5),
+            ("ĐÚNG MỘT PHẦN", "🔵", 5),
+            ("ĐÚNG", "🟢", 8),
+        ]
+        for verdict, badge, score in cases:
+            with self.subTest(verdict=verdict):
+                output, messages, exa, gatekeeper, prompt = await self._run_context_case(
+                    verdict, badge, score
+                )
+                self.assertEqual(len(messages), 2)
+                self.assertEqual(exa.await_count, 1)
+                self.assertEqual(gatekeeper.await_count, 1)
+                self.assertIn(prompt, json.dumps(messages[1], ensure_ascii=False))
+                self.assertNotIn(prompt, exa.await_args.args[0])
+                self.assertIn("không chạy Exa cho prompt", output)
+                self.assertTrue(output.endswith("---SOURCES_JSON---\n[]"))
+
+    async def test_internal_context_defaults_unknown_and_skips_exa(self):
+        output, messages, exa, _gatekeeper, _prompt = await self._run_context_case(
+            "CHƯA THỂ XÁC ĐỊNH", "🟡", 5, public_claim=False
+        )
+        self.assertEqual(len(messages), 2)
+        self.assertEqual(exa.await_count, 0)
+        self.assertIn("tài liệu nội bộ", output)
+
+    async def test_file_word_setting_expands_core_context_budget(self):
+        document_text = "Nội dung dài " * 3000
+        normalized = {
+            "contents": [{
+                "type": "text",
+                "text": (
+                    "--- NỘI DUNG TỆP (long.txt) ---\n"
+                    f"{document_text}\n--- KẾT THÚC TỆP ---"
+                ),
+            }],
+            "documents": [{"title": "long.txt", "content": document_text}],
+            "urls": [],
+            "media_meta": [{"type": "document", "filename": "long.txt"}],
+            "truncated": False,
+        }
+        plan = {
+            "decision": "allow",
+            "category": "",
+            "is_checkable": True,
+            "agent_query": "",
+            "atomic_claims": [],
+            "is_time_sensitive": False,
+        }
+
+        async def report_stream(_client, _model, _messages, **_kwargs):
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(
+                content=_report("CHƯA THỂ XÁC ĐỊNH", "🟡", 5)
+            ))])
+
+        with (
+            patch.object(core, "create_openrouter_client", return_value=object()),
+            patch.object(
+                core,
+                "normalize_input_data",
+                new=AsyncMock(return_value=normalized),
+            ) as normalize,
+            patch.object(
+                core,
+                "gatekeeper_and_planning",
+                new=AsyncMock(return_value=plan),
+            ),
+            patch.object(core, "_legacy_completion_stream_retry", new=report_stream),
+            patch.object(
+                core,
+                "_fit_context_to_token_budget",
+                wraps=core._fit_context_to_token_budget,
+            ) as fit_context,
+        ):
+            _output = "".join([
+                chunk async for chunk in core.ai_engine(
+                    contents=normalized["contents"],
+                    raw_prompt="Summarize this document",
+                    media_meta=normalized["media_meta"],
+                    user_settings={
+                        "api_key": "test-key",
+                        "max_file_words": 20000,
+                    },
+                )
+            ])
+
+        self.assertGreaterEqual(normalize.await_args.kwargs["max_chars"], 120000)
+        self.assertEqual(fit_context.call_args.kwargs["max_tokens"], 48000)
+
+
+class FileLimitAndInspectTests(unittest.TestCase):
+    def test_document_truncation_uses_word_limit_and_reports_actual_size(self):
+        source = " ".join("w" for _ in range(501))
+        parts = [{
+            "type": "text",
+            "text": f"--- NỘI DUNG TỆP (large.txt) ---\n{source}\n--- KẾT THÚC TỆP ---",
+        }]
+
+        limited_parts, limited_text = main._limit_uploaded_document(
+            parts, source, "large.txt", 500
+        )
+
+        self.assertEqual(len(limited_text.split("[HỆ THỐNG]")[0].split()), 500)
+        self.assertIn("có 501 từ", limited_text)
+        self.assertIn("đã giới hạn nội dung tệp", limited_parts[0]["text"].lower())
+
+    def test_file_word_setting_round_trips_config_api_and_reset(self):
+        saved = {}
+        original_overrides = dict(main.app.dependency_overrides)
+        main.app.dependency_overrides[main.get_current_user_dependency] = (
+            lambda: {"id": "settings-user"}
+        )
+        main.app.dependency_overrides[database.get_db] = lambda: object()
+
+        def get_settings(_db, _user_id, mask):
+            settings = config.get_effective_config(saved)
+            if mask:
+                settings["api_key"] = ""
+                settings["exa_api_key"] = ""
+            return settings
+
+        def save_settings(_db, _user_id, values):
+            saved.update(values)
+            return True, "saved"
+
+        def reset_settings(_db, _user_id):
+            saved.clear()
+            return True, "reset"
+
+        async def exercise_api():
+            with (
+                patch.object(auth, "get_user_effective_settings", side_effect=get_settings),
+                patch.object(auth, "save_user_custom_settings", side_effect=save_settings),
+                patch.object(auth, "reset_user_custom_settings", side_effect=reset_settings),
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=main.app),
+                    base_url="http://testserver",
+                ) as client:
+                    initial = await client.get("/api/config")
+                    self.assertEqual(
+                        initial.json()["max_file_words"],
+                        config.DEFAULT_MAX_FILE_WORDS,
+                    )
+                    response = await client.post(
+                        "/api/config",
+                        json={"model": config.DEFAULT_MODEL, "max_file_words": 12345},
+                    )
+                    self.assertEqual(response.status_code, 200)
+                    current = await client.get("/api/config")
+                    self.assertEqual(current.json()["max_file_words"], 12345)
+
+                    reset = await client.post("/api/config/reset")
+                    self.assertEqual(reset.status_code, 200)
+                    self.assertEqual(
+                        reset.json()["default_config"]["max_file_words"],
+                        config.DEFAULT_MAX_FILE_WORDS,
+                    )
+
+        try:
+            asyncio.run(exercise_api())
+        finally:
+            main.app.dependency_overrides.clear()
+            main.app.dependency_overrides.update(original_overrides)
+
+    def test_auth_settings_uses_default_file_limit_for_legacy_payloads(self):
+        stored = {}
+        user = SimpleNamespace(
+            openrouter_api_key="",
+            exa_api_key="",
+            set_settings=lambda values: stored.update(values),
+        )
+        db = SimpleNamespace(commit=lambda: None, rollback=lambda: None)
+        with patch.object(auth, "get_user_by_id", return_value=user):
+            success, _message = auth.save_user_custom_settings(db, "user-1", {})
+        self.assertTrue(success)
+        self.assertEqual(
+            stored["max_file_words"],
+            config.DEFAULT_MAX_FILE_WORDS,
+        )
+
+    def test_file_inspect_counts_extracted_pdf_text_and_requires_same_origin(self):
+        pdf_body = "[Trang 1]\n" + ("Nội dung có thể đọc được. " * 5)
+        pdf_parts = [{
+            "type": "text",
+            "text": (
+                "--- NỘI DUNG TỆP PDF (report.pdf) ---\n"
+                f"{pdf_body}\n"
+                "--- KẾT THÚC TỆP PDF ---"
+            ),
+        }]
+        extracted = "[Tệp PDF report.pdf; 1 ảnh trang đã trích xuất để phân tích thị giác.]"
+        original_overrides = dict(main.app.dependency_overrides)
+        main.app.dependency_overrides[main.get_current_user_dependency] = (
+            lambda: {"id": "inspect-user"}
+        )
+        try:
+            with patch.object(
+                main,
+                "process_uploaded_file",
+                return_value=(pdf_parts, extracted),
+            ):
+                async def exercise_api():
+                    async with httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=main.app),
+                        base_url="http://testserver",
+                    ) as client:
+                        denied = await client.post(
+                            "/api/files/inspect",
+                            files={"file": ("report.pdf", b"pdf", "application/pdf")},
+                        )
+                        self.assertEqual(denied.status_code, 403)
+
+                        response = await client.post(
+                            "/api/files/inspect",
+                            headers={"Origin": "http://testserver"},
+                            files={"file": ("report.pdf", b"pdf", "application/pdf")},
+                        )
+                        self.assertEqual(response.status_code, 200)
+                        self.assertEqual(
+                            response.json()["char_count"],
+                            len(pdf_body.rstrip()),
+                        )
+                        self.assertTrue(response.json()["has_text"])
+                        self.assertFalse(response.json()["is_scanned_pdf"])
+
+                asyncio.run(exercise_api())
+        finally:
+            main.app.dependency_overrides.clear()
+            main.app.dependency_overrides.update(original_overrides)
+
+
+if __name__ == "__main__":
+    unittest.main()

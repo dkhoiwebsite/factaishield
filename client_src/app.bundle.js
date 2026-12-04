@@ -12,7 +12,24 @@ let attachedFiles = [];
 let attachedUrls = [];
 window.__pastedImages = window.__pastedImages || [];
 let videoStream = null;
-let currentLimits = { max_prompt_words: 3500, max_files: 5, max_url_words: 3500 };
+let currentLimits = {
+    max_prompt_words: 3500,
+    max_files: 5,
+    max_url_words: 3500,
+    max_file_words: 6000
+};
+let useUploadedContext = false;
+window.syncClientLimits = settings => {
+    if (!settings || typeof settings !== 'object') return;
+    currentLimits = {
+        ...currentLimits,
+        max_prompt_words: Number(settings.max_prompt_words || currentLimits.max_prompt_words),
+        max_files: Number(settings.max_files || currentLimits.max_files),
+        max_url_words: Number(settings.max_url_words || currentLimits.max_url_words),
+        max_file_words: Number(settings.max_file_words || currentLimits.max_file_words)
+    };
+    window.renderPreviews?.();
+};
 let cachedHistoryData = [];
 const streamCompletedHistoryIds = new Set();
 let cachedForumData = [];
@@ -2227,6 +2244,15 @@ function syncModelLabels(model) {
     if (heroModel) heroModel.textContent = modelName;
 }
 
+function updateMaxFileWordsHint(value) {
+    const hint = document.getElementById('cfgMaxFileWordsChars');
+    if (!hint) return;
+    const words = parseInt(value ?? document.getElementById('cfgMaxFileWords')?.value, 10);
+    hint.textContent = Number.isFinite(words) && words > 0
+        ? `≈ ${new Intl.NumberFormat('vi-VN').format(words * 6)} ký tự (ước tính)`
+        : '1 từ ≈ 6 ký tự';
+}
+
 async function loadConfig() {
     if (activeGuidedTour) return;
     try {
@@ -2251,10 +2277,13 @@ async function loadConfig() {
             document.getElementById('cfgMaxPromptWords').value = data.max_prompt_words || 3500;
             document.getElementById('cfgMaxFiles').value = data.max_files || 5;
             document.getElementById('cfgMaxUrlWords').value = data.max_url_words || 3500;
+            document.getElementById('cfgMaxFileWords').value = data.max_file_words || 6000;
+            updateMaxFileWordsHint(data.max_file_words || 6000);
             currentLimits = {
                 max_prompt_words: data.max_prompt_words || 3500,
                 max_files: data.max_files || 5,
-                max_url_words: data.max_url_words || 3500
+                max_url_words: data.max_url_words || 3500,
+                max_file_words: data.max_file_words || 6000
             };
             syncModelLabels(model);
         }
@@ -2283,8 +2312,14 @@ async function saveSettings() {
     const max_prompt_words = parseInt(document.getElementById('cfgMaxPromptWords').value) || 3500;
     const max_files = parseInt(document.getElementById('cfgMaxFiles').value) || 5;
     const max_url_words = parseInt(document.getElementById('cfgMaxUrlWords').value) || 3500;
+    const max_file_words = parseInt(document.getElementById('cfgMaxFileWords').value);
     if (!api_key) {
         alert("Vui lòng nhập OpenRouter API Key.");
+        return;
+    }
+    if (!Number.isInteger(max_file_words) || max_file_words < 500 || max_file_words > 200000) {
+        alert("Giới hạn từ tệp phải nằm trong khoảng 500 đến 200.000.");
+        switchTab('tab-quota', document.getElementById('tabBtnQuota'));
         return;
     }
     if (!Number.isInteger(exa_max_results) || exa_max_results < 1 || exa_max_results > 20) {
@@ -2311,12 +2346,15 @@ async function saveSettings() {
                     model, api_key, exa_api_key, exa_agent_effort,
                     exa_agent_timeout_seconds, exa_agent_max_cost_dollars,
                     exa_max_results, exa_include_domains, exa_exclude_domains,
-                    output_format_prompt, max_prompt_words, max_files, max_url_words
+                    output_format_prompt, max_prompt_words, max_files, max_url_words,
+                    max_file_words
                 })
             });
             const data = await res.json();
             if (res.ok) {
-                currentLimits = { max_prompt_words, max_files, max_url_words };
+                currentLimits = {
+                    max_prompt_words, max_files, max_url_words, max_file_words
+                };
                 syncModelLabels(model);
                 closeSettings();
                 showToast("Đã lưu cấu hình và mã hóa 2 chiều API Key an toàn!", "fa-solid fa-shield-halved");
@@ -3791,6 +3829,25 @@ function createChatUserMessage(reportId, prompt, urls, urlTitles, files, pastedI
 /* ==============================================================================
    20. [VẤN ĐỀ 2 & 4] SEND() - STREAMING ENGINE VỚI ERROR BANNER + LIFECYCLE SYNC
    ============================================================================== */
+function toggleUploadedContextMode() {
+    useUploadedContext = !useUploadedContext;
+    const button = document.getElementById('toggleUploadedContextBtn');
+    const banner = document.getElementById('uploadedContextBanner');
+    if (button) {
+        button.setAttribute('aria-pressed', String(useUploadedContext));
+        button.setAttribute(
+            'aria-label',
+            useUploadedContext
+                ? 'Tắt nạp trực tiếp ngữ cảnh đối chiếu'
+                : 'Bật nạp trực tiếp ngữ cảnh đối chiếu'
+        );
+        button.title = useUploadedContext
+            ? 'Tắt nạp trực tiếp ngữ cảnh đối chiếu'
+            : 'Bật nạp trực tiếp ngữ cảnh đối chiếu';
+    }
+    if (banner) banner.hidden = !useUploadedContext;
+}
+
 async function send(forceSend = false, payloadOverride = null) {
     if (!currentUser) {
         openAuthModal(() => { send(forceSend); });
@@ -3807,6 +3864,10 @@ async function send(forceSend = false, payloadOverride = null) {
         payloadOverride?.prompt ?? input.value.trim()
     );
     const requestFiles = [...(payloadOverride?.files ?? attachedFiles)];
+    const requestReusedMedia = [...(payloadOverride?.reused_media ?? [])];
+    const requestUseUploadedContext = Boolean(
+        payloadOverride?.useUploadedContext ?? useUploadedContext
+    );
     const requestPastedImages = payloadOverride?.pastedImages
         ? payloadOverride.pastedImages.map(image => ({ ...image }))
         : getPastedImagesForState('chat').map(image => ({ ...image }));
@@ -3824,7 +3885,26 @@ async function send(forceSend = false, payloadOverride = null) {
         return;
     }
 
-    if (!prompt && requestFiles.length === 0 && requestPastedImages.length === 0 && requestUrls.length === 0) return;
+    if (
+        requestUseUploadedContext &&
+        requestFiles.length === 0 &&
+        requestPastedImages.length === 0 &&
+        requestReusedMedia.length === 0
+    ) {
+        showToast(
+            "Hãy đính kèm ít nhất một tệp ngữ cảnh hoặc tắt chế độ nạp trực tiếp trước khi gửi.",
+            "fa-solid fa-triangle-exclamation"
+        );
+        return;
+    }
+
+    if (
+        !prompt &&
+        requestFiles.length === 0 &&
+        requestPastedImages.length === 0 &&
+        requestUrls.length === 0 &&
+        requestReusedMedia.length === 0
+    ) return;
 
     if (!reserveGlobalAIRequest()) {
         showToast("Hệ thống đang xử lý một yêu cầu kiểm duyệt. Vui lòng chờ hoàn tất.", "fa-solid fa-hourglass-half");
@@ -3875,7 +3955,6 @@ async function send(forceSend = false, payloadOverride = null) {
         ])
     ];
     showDemo();
-    const requestReusedMedia = [];
     const clientRequestId = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
         ? crypto.randomUUID()
         : `${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
@@ -3945,6 +4024,7 @@ async function send(forceSend = false, payloadOverride = null) {
         files: [...requestFiles],
         pasted_images: requestPastedImages.map(image => image.base64),
         reused_media: requestReusedMedia,
+        use_uploaded_context: requestUseUploadedContext,
         ocr_text: "",
         user_display: prompt || requestFiles[0]?.name || "Kiểm duyệt dữ liệu"
     };
@@ -3955,6 +4035,7 @@ async function send(forceSend = false, payloadOverride = null) {
     formData.append('urls', JSON.stringify(requestUrls));
     formData.append('url_titles', JSON.stringify(requestUrlTitles));
     formData.append('reused_media', JSON.stringify(requestReusedMedia));
+    formData.append('use_uploaded_context', requestUseUploadedContext ? "true" : "false");
     formData.append('pasted_images', JSON.stringify(requestPastedImages.map(image => image.base64)));
     requestFiles.forEach(file => formData.append('files', file));
 
@@ -4035,6 +4116,8 @@ async function send(forceSend = false, payloadOverride = null) {
                         prompt,
                         files: [...requestFiles],
                         pastedImages: requestPastedImages.map(image => ({ ...image })),
+                        reused_media: [...requestReusedMedia],
+                        useUploadedContext: requestUseUploadedContext,
                         urls: [...requestUrls],
                         urlTitles: [...requestUrlTitles],
                     };
@@ -8434,6 +8517,8 @@ function buildGuidedTourSteps() {
     add(4, 'Báo cáo, nhãn, điểm và nguồn', '#messagesContainer', 'Kết quả, nhãn kết luận, điểm tin cậy và các nguồn trích dẫn xuất hiện trong vùng này.', 'workspace');
     add(4, 'Đính kèm ảnh, video, âm thanh hoặc tài liệu', '#inputContainer .input-actions .icon-btn:first-child', 'Chọn tệp ảnh, video, âm thanh, PDF/Word/Excel và các định dạng backend hỗ trợ.', 'workspace');
     add(4, 'Chụp ảnh bằng Camera', '#inputContainer .input-actions .icon-btn:nth-child(2)', 'Chụp ảnh trực tiếp nếu trình duyệt cho phép truy cập camera.', 'workspace');
+    add(4, 'Nạp trực tiếp ngữ cảnh đối chiếu', '#toggleUploadedContextBtn', 'Bật chế độ hai bước: Exa Agent và AI kiểm tra độ tin cậy của tệp trước; nếu tệp bị kết luận SAI, hệ thống dừng. Nếu ĐÚNG, ĐÚNG MỘT PHẦN hoặc CHƯA THỂ XÁC ĐỊNH, AI dùng tệp làm nguồn đối chiếu trực tiếp và không chạy Exa cho prompt.', 'workspace');
+    add(4, 'Số ký tự và giới hạn của tệp', '#previews', 'Sau khi đính kèm tài liệu, xem số ký tự/số từ ngay dưới thẻ tệp. Nếu vượt cấu hình, cảnh báo cho biết giới hạn và gợi ý tăng Giới Hạn từ tệp hoặc rút gọn tài liệu.', 'workspace');
     add(4, 'Nhập câu hỏi, URL hoặc dán ảnh', '#userInput', 'Nhập câu hỏi kiểm chứng, dán URL hoặc dùng Ctrl+V để dán ảnh.', 'workspace');
     add(4, 'Kiểm Duyệt / Dừng tạo', '#sendActionBtn', 'Bắt đầu kiểm duyệt; khi tác vụ đang chạy, nút này chuyển sang dừng tạo.', 'workspace');
 
@@ -8462,8 +8547,9 @@ function buildGuidedTourSteps() {
     add(6, 'Thời gian chờ và chi phí Exa Agent', '#cfgExaAgentTimeoutSeconds', 'Đặt timeout từ 15–900 giây và trần chi phí từ 1–100 USD khi effort là auto.', 'modal:settingsModal', { settingsTab: 'tab-exa-search' });
     add(6, 'Số nguồn và tên miền', '#cfgExaMaxResults', 'Giới hạn 1–20 citations, chọn tên miền ưu tiên hoặc loại trừ; mặc định chặn các nền tảng mạng xã hội.', 'modal:settingsModal', { settingsTab: 'tab-exa-search' });
     add(6, 'Tên miền ưu tiên / loại trừ', '#cfgExaIncludeDomains', 'Tên miền ưu tiên và loại trừ nhận danh sách phân tách bằng dấu phẩy. Xóa trắng danh sách loại trừ để bỏ lọc.', 'modal:settingsModal', { settingsTab: 'tab-exa-search' });
-    add(6, 'Tab Giới Hạn & Quota', '#tabBtnQuota', 'Xem giới hạn prompt, URL và số tệp.', 'modal:settingsModal', { settingsTab: 'tab-quota' });
+    add(6, 'Tab Giới Hạn & Quota', '#tabBtnQuota', 'Xem giới hạn prompt, URL, số lượng tệp và số từ tối đa được đọc trong từng tệp.', 'modal:settingsModal', { settingsTab: 'tab-quota' });
     add(6, 'Giới hạn prompt, tệp và URL', '#cfgMaxPromptWords', 'Điều chỉnh số từ tối đa cho prompt/URL và số lượng tệp có thể gửi.', 'modal:settingsModal', { settingsTab: 'tab-quota' });
+    add(6, 'Giới hạn từ tệp đọc tối đa', '#cfgMaxFileWords', 'Đặt số từ tối đa được đọc từ mỗi tài liệu; dòng bên dưới ước tính tương đương ký tự. Workspace hiển thị số ký tự thực tế dưới thẻ tệp và cảnh báo khi vượt giới hạn.', 'modal:settingsModal', { settingsTab: 'tab-quota' });
     add(6, 'Khôi phục mặc định và Lưu Cấu Hình', '#settingsModal .modal-footer', 'Khôi phục mặc định gốc hoặc lưu cấu hình. Các thao tác thật bị khóa trong tour.', 'modal:settingsModal', { settingsTab: 'tab-quota' });
     add(6, 'Đóng Cài đặt', '#settingsModal .modal-header .fa-xmark', 'Chuyển sang phần tiếp theo sẽ đóng Cài đặt.', 'modal:settingsModal', { settingsTab: 'tab-quota' });
 
@@ -9130,6 +9216,57 @@ function isPdfUploadFile(file) {
         mime === 'application/x-pdf';
 }
 
+function isInspectableDocument(file) {
+    const filename = String(file?.name || file?.filename || '').toLowerCase();
+    return /\.(pdf|doc|docx|xls|xlsx|txt|csv)$/.test(filename);
+}
+
+function isFileOverConfiguredLimit(inspection) {
+    const maxWords = Number(currentLimits.max_file_words || 6000);
+    return Number(inspection?.word_count || 0) > maxWords ||
+        Number(inspection?.char_count || 0) > maxWords * 6;
+}
+
+async function inspectAttachedFile(file) {
+    file.inspection = { status: 'loading' };
+    renderPreviews();
+    try {
+        const formData = new FormData();
+        formData.append('file', file);
+        const response = await fetch(`${window.location.origin}/api/files/inspect`, {
+            method: 'POST',
+            headers: { 'ngrok-skip-browser-warning': 'true' },
+            body: formData,
+            credentials: 'same-origin'
+        });
+        const result = await response.json();
+        if (!response.ok) {
+            throw new Error(result.detail || result.message || `Không thể đọc tệp (${response.status}).`);
+        }
+        if (!attachedFiles.includes(file)) return;
+        file.inspection = { ...result, status: 'complete' };
+        renderPreviews();
+        if (isFileOverConfiguredLimit(result)) {
+            const chars = new Intl.NumberFormat('vi-VN').format(result.char_count || 0);
+            const limit = new Intl.NumberFormat('vi-VN').format(
+                Number(currentLimits.max_file_words || 6000) * 6
+            );
+            showToast(
+                `${file.name}: ${chars} ký tự, vượt giới hạn hiện tại khoảng ${limit} ký tự. Hãy tăng Giới Hạn từ tệp trong Cấu hình hệ thống → Giới Hạn & Quota hoặc rút gọn tệp để AI đọc đủ.`,
+                'fa-solid fa-triangle-exclamation'
+            );
+        }
+    } catch (error) {
+        if (!attachedFiles.includes(file)) return;
+        file.inspection = { status: 'error', message: error.message };
+        renderPreviews();
+        showToast(
+            `Không thể đếm nội dung tệp ${file.name}: ${error.message}`,
+            'fa-solid fa-triangle-exclamation'
+        );
+    }
+}
+
 function revokePreviewObjectUrl(url) {
     if (typeof url === "string" && url.startsWith("blob:")) {
         URL.revokeObjectURL(url);
@@ -9150,6 +9287,7 @@ function addChatFiles(fileList) {
         }
         file.previewUrl = URL.createObjectURL(file);
         attachedFiles.push(file);
+        if (isInspectableDocument(file)) inspectAttachedFile(file);
     }
     renderPreviews();
 }
@@ -9273,6 +9411,8 @@ function renderPreviews() {
             `;
             previewsContainer.appendChild(container);
         } else if (isPdfUploadFile(file)) {
+            const item = document.createElement('div');
+            item.className = 'file-preview-item';
             const chip = document.createElement('div');
             chip.className = 'preview-chip pdf-preview-chip';
             chip.innerHTML = `
@@ -9280,7 +9420,9 @@ function renderPreviews() {
                 <span class="pdf-preview-name">PDF · ${escapeHtml(file.name || 'Tài liệu PDF')}</span>
                 <button type="button" class="pdf-preview-remove" onclick="removeFile(${index})" aria-label="Gỡ tệp PDF ${escapeHtml(file.name || '')}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
             `;
-            previewsContainer.appendChild(chip);
+            item.appendChild(chip);
+            appendFileContentStats(item, file);
+            previewsContainer.appendChild(item);
         } else if (file.type.startsWith('audio/')) {
             const container = document.createElement('div');
             container.className = 'preview-chip';
@@ -9308,14 +9450,18 @@ function renderPreviews() {
             `;
             previewsContainer.appendChild(container);
         } else {
+            const item = document.createElement('div');
+            item.className = isInspectableDocument(file) ? 'file-preview-item' : '';
             const chip = document.createElement('div');
             chip.className = 'preview-chip';
             chip.innerHTML = `
                 <i class="fa-solid fa-file"></i>
                 <span>${escapeHtml(file.name)}</span>
-                <i class="fa-solid fa-xmark" style="cursor:pointer;" onclick="removeFile(${index})"></i>
+                <button type="button" class="pdf-preview-remove" onclick="removeFile(${index})" aria-label="Gỡ tệp ${escapeHtml(file.name || '')}" title="Gỡ tệp"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
             `;
-            previewsContainer.appendChild(chip);
+            item.appendChild(chip);
+            if (isInspectableDocument(file)) appendFileContentStats(item, file);
+            previewsContainer.appendChild(item);
         }
     });
 
@@ -9346,6 +9492,35 @@ function renderPreviews() {
         previewsContainer.appendChild(chip);
         requestUrlPreview(url);
     });
+}
+
+function appendFileContentStats(container, file) {
+    const details = document.createElement('small');
+    details.className = 'file-content-stats';
+    const inspection = file.inspection;
+    if (!inspection || inspection.status === 'loading') {
+        details.textContent = 'Đang đếm nội dung văn bản…';
+    } else if (inspection.status === 'error') {
+        details.textContent = `Không thể kiểm tra nội dung: ${inspection.message}`;
+    } else if (!inspection.has_text && inspection.is_scanned_pdf) {
+        details.textContent = 'Không trích xuất được lớp văn bản · PDF có thể là bản scan';
+    } else {
+        const chars = new Intl.NumberFormat('vi-VN').format(inspection.char_count || 0);
+        const words = new Intl.NumberFormat('vi-VN').format(inspection.word_count || 0);
+        details.textContent = `${chars} ký tự (~${words} từ)`;
+    }
+    if (inspection?.status === 'complete' && isFileOverConfiguredLimit(inspection)) {
+        details.classList.add('is-warning');
+        const badge = document.createElement('span');
+        badge.className = 'file-limit-badge';
+        const actualChars = new Intl.NumberFormat('vi-VN').format(inspection.char_count || 0);
+        const maxChars = new Intl.NumberFormat('vi-VN').format(
+            Number(currentLimits.max_file_words || 6000) * 6
+        );
+        badge.textContent = ` · Vượt giới hạn ${actualChars}/${maxChars} ký tự — tăng giới hạn trong Cấu hình hệ thống → Giới Hạn & Quota hoặc rút gọn tệp để AI đọc đủ.`;
+        details.appendChild(badge);
+    }
+    container.appendChild(details);
 }
 
 function autoDetectAndCleanLinks(textareaEl) {
