@@ -6,7 +6,7 @@ FactAI Shield là ứng dụng hỗ trợ thẩm định tuyên bố, đối chi
 
 ### BENTO_FEATURE_1_TITLE: Xác minh nguồn tin với Exa Agent
 ### BENTO_FEATURE_1_SUMMARY: Exa Agent tự tìm kiếm nhiều bước, đọc trang và trả kết quả có cấu trúc kèm citations grounding.
-### BENTO_FEATURE_1_DETAILS: Backend dùng exa-py Agent Runs API với output schema gọn gồm trạng thái xác minh, tóm tắt sự thật hiện hành, bối cảnh lịch sử, tối đa sáu luận điểm và giới hạn bằng chứng. Chỉ citations grounding đã kiểm chứng được chuẩn hóa và giới hạn số lượng mới chuyển sang OpenRouter, giúp tránh gửi hàng loạt text/highlights thô. Effort, timeout, trần chi phí cho chế độ auto và tên miền include/exclude có thể cấu hình. Mỗi lượt xác minh dùng thời điểm máy chủ nhận prompt; thay đổi địa giới, chức vụ, luật hoặc số liệu phải kèm trạng thái trước đây và ngày hiệu lực khi tìm được. Workspace cũng có chế độ nạp tệp làm ngữ cảnh đối chiếu: Exa và AI kiểm tra độ tin cậy của nội dung tệp trước; nếu kết luận SAI thì dừng, nếu chưa thể xác định/đúng một phần/đúng thì AI đối chiếu trực tiếp với tệp mà không tìm web cho prompt.
+### BENTO_FEATURE_1_DETAILS: Backend dùng exa-py Agent Runs API với output schema gọn gồm trạng thái xác minh, tóm tắt sự thật hiện hành, bối cảnh lịch sử, tối đa sáu luận điểm và giới hạn bằng chứng. Chỉ citations grounding đã kiểm chứng được chuẩn hóa và giới hạn số lượng mới chuyển sang OpenRouter, giúp tránh gửi hàng loạt text/highlights thô. Effort, timeout, trần chi phí cho chế độ auto và tên miền include/exclude có thể cấu hình. Mỗi lượt xác minh dùng thời điểm máy chủ nhận prompt; thay đổi địa giới, chức vụ, luật hoặc số liệu phải kèm trạng thái trước đây và ngày hiệu lực khi tìm được. Tool **Thêm ngữ cảnh đối chiếu** mở Context Modal riêng, hỗ trợ văn bản/URL, dán ảnh, camera và tải tài liệu/media; thẻ Context phía trên khung nhập prompt giúp xem, sửa hoặc tắt nhanh theo từng phiên chat. Prompt/luận điểm và tệp cần kiểm chứng luôn được tách khỏi dữ liệu Context. Bước 1 dùng Exa Agent (khi có nội dung công khai) và AI kiểm tra riêng độ tin cậy của Context; kết luận SAI dừng quy trình. Với ĐÚNG, ĐÚNG MỘT PHẦN hoặc CHƯA THỂ XÁC ĐỊNH, bước 2 chỉ dùng AI đối chiếu prompt/tệp prompt với Context, không chạy Exa cho prompt.
 
 ### BENTO_FEATURE_2_TITLE: Phân tích dữ liệu đa phương thức
 ### BENTO_FEATURE_2_SUMMARY: Tiếp nhận văn bản, ảnh, video, âm thanh và PDF để hỗ trợ đối chiếu.
@@ -24,7 +24,7 @@ Kết quả Agent và grounding phụ thuộc nguồn Exa tìm được; nội d
 
 ### Bước 1: Tiếp nhận dữ liệu
 
-Nhận câu hỏi, URL và tệp do người dùng cung cấp; tiền xử lý văn bản, ảnh và tài liệu theo giới hạn `max_file_words`. Endpoint `POST /api/files/inspect` đếm văn bản trước khi gửi; giao diện hiển thị số ký tự/số từ và cảnh báo vượt giới hạn. PDF được đọc theo từng trang; khi lớp văn bản quá ít, ảnh trang nhúng được trích xuất và gửi Gemma Vision trong giới hạn hỗ trợ. Video được tách thành keyframe cùng transcript/profile âm học nếu có track audio; nếu video không có audio, trạng thái đó được phân biệt với lỗi giải mã.
+Nhận riêng prompt/URL/tệp cần kiểm chứng và Context/URL/tệp tham chiếu. `POST /api/chat` nhận `prompt`, `urls`, `files`, `reused_media` cho phần prompt; `context_text`, `context_urls`, `context_files`, `reused_context_media` cho Context. Tiền xử lý văn bản, ảnh và tài liệu theo giới hạn `max_file_words`; endpoint `POST /api/files/inspect` đếm văn bản trước khi gửi, giao diện hiển thị số ký tự/số từ và cảnh báo vượt giới hạn. PDF được đọc theo từng trang; khi lớp văn bản quá ít, ảnh trang nhúng được trích xuất và gửi Gemma Vision trong giới hạn hỗ trợ. Video được tách thành keyframe cùng transcript/profile âm học nếu có track audio; nếu video không có audio, trạng thái đó được phân biệt với lỗi giải mã.
 
 ### Bước 2: Lập kế hoạch kiểm chứng
 
@@ -38,7 +38,7 @@ Backend gửi truy vấn trung lập, các luận điểm cần kiểm tra, URL 
 
 Model mặc định `google/gemma-4-26b-a4b-it` nhận bằng chứng Exa (nếu có), ảnh keyframe video được lấy mẫu đều từ đầu đến cuối, transcript audio có timestamp và acoustic profile. Gemma tổng hợp nội dung, phân biệt điều đã xác minh với giới hạn bằng chứng, gắn nhãn kết luận và trả nguồn để người dùng kiểm tra. Audio không được gửi để model nghe trực tiếp; keyframe là mẫu thời điểm, không đại diện cho mọi frame của video.
 
-Khi bật **Nạp trực tiếp ngữ cảnh đối chiếu**, luồng hai bước kiểm tra nội dung tệp trước bằng gatekeeper, Exa Agent (chỉ khi có luận điểm công khai) và AI. Nhãn **SAI** dừng quy trình; các nhãn **ĐÚNG**, **ĐÚNG MỘT PHẦN** hoặc **CHƯA THỂ XÁC ĐỊNH** cho phép AI dùng tệp làm nguồn sơ cấp đối chiếu với prompt mà không chạy Exa cho prompt.
+Khi có Context đã áp dụng từ Context Modal, luồng hai bước chỉ kiểm tra riêng văn bản, URL và tệp Context bằng gatekeeper, Exa Agent (khi có nội dung công khai) và AI. Nhãn **SAI** dừng quy trình; các nhãn **ĐÚNG**, **ĐÚNG MỘT PHẦN** hoặc **CHƯA THỂ XÁC ĐỊNH** cho phép AI dùng Context làm nguồn sơ cấp để đối chiếu prompt và tệp prompt mà không chạy Exa cho prompt. Khi không có Context, quy trình kiểm chứng thông thường không đổi.
 
 ## 4. Tài khoản và cấu hình
 

@@ -12,13 +12,16 @@ let attachedFiles = [];
 let attachedUrls = [];
 window.__pastedImages = window.__pastedImages || [];
 let videoStream = null;
+let cameraCaptureTarget = 'prompt';
 let currentLimits = {
     max_prompt_words: 3500,
     max_files: 5,
     max_url_words: 3500,
     max_file_words: 6000
 };
-let useUploadedContext = false;
+let contextDraft = null;
+let contextDraftSessionId = null;
+let contextDraftOriginalPreviewUrls = [];
 window.syncClientLimits = settings => {
     if (!settings || typeof settings !== 'object') return;
     currentLimits = {
@@ -535,7 +538,8 @@ function getOrCreateSession(sessionId, title = null) {
             messagesHtml: "",
             isGenerating: false,
             payload: null,
-            previewObjectUrls: []
+            previewObjectUrls: [],
+            referenceContext: { text: "", urls: [], files: [], reused_media: [] }
         };
     }
     return session_store[sessionId];
@@ -543,7 +547,13 @@ function getOrCreateSession(sessionId, title = null) {
 
 function releaseSessionPreviewObjectUrls(session) {
     if (!session) return;
-    for (const url of new Set(session.previewObjectUrls || [])) {
+    const contextPreviewUrls = (session.referenceContext?.files || [])
+        .map(file => file.previewUrl)
+        .filter(url => typeof url === "string" && url.startsWith("blob:"));
+    for (const url of new Set([
+        ...(session.previewObjectUrls || []),
+        ...contextPreviewUrls
+    ])) {
         if (typeof url === "string" && url.startsWith("blob:")) {
             URL.revokeObjectURL(url);
         }
@@ -2612,6 +2622,7 @@ function switchChatSession(targetSessionId) {
 
     updateChatGeneratingUI(targetSession.isGenerating);
     renderChatSessionsTabs();
+    renderActiveContextCard();
 
     const chatScrollContainer = document.getElementById('chatBox');
     if (chatScrollContainer) {
@@ -3778,7 +3789,16 @@ function formatSearchSourcesBody(markdownText) {
     return marked.parse(cleanReportBody(markdownText));
 }
 
-function createChatUserMessage(reportId, prompt, urls, urlTitles, files, pastedImages, reusedMedia = []) {
+function createChatUserMessage(
+    reportId,
+    prompt,
+    urls,
+    urlTitles,
+    files,
+    pastedImages,
+    reusedMedia = [],
+    referenceContext = {}
+) {
     const userMsg = document.createElement('div');
     userMsg.className = 'message user-msg';
     userMsg.id = `user-msg-${reportId}`;
@@ -3822,7 +3842,38 @@ function createChatUserMessage(reportId, prompt, urls, urlTitles, files, pastedI
     const mediaContainer = mediaHtml.length
         ? `<div class="user-preview-container" id="user-media-${reportId}">${mediaHtml.join('')}</div>`
         : '';
-    userMsg.innerHTML = `<div class="bubble"><div class="user-bubble-wrapper" id="user-bubble-wrapper-${reportId}">${mediaContainer}<div class="user-msg-text" id="user-text-${reportId}">${renderUserPromptWithPills(prompt, urls, [], urlTitles)}</div><div class="user-msg-footer" id="user-footer-${reportId}"><button type="button" class="user-edit-btn" onclick="startEditUserPrompt('${reportId}')" title="Chỉnh sửa câu hỏi này"><i class="fa-solid fa-pen"></i> <span>Sửa</span></button></div><div class="user-edit-form" id="user-edit-form-${reportId}" style="display:none;"><div class="user-edit-attachments" id="user-edit-attachments-${reportId}"></div><textarea class="user-edit-textarea" id="user-edit-input-${reportId}" placeholder="Chỉnh sửa câu hỏi..." oninput="autoResizeTextarea(this)"></textarea><div class="user-edit-actions"><button type="button" class="user-edit-btn-cancel" onclick="cancelEditUserPrompt('${reportId}')">Hủy</button><button type="button" class="user-edit-btn-submit" onclick="submitEditUserPrompt('${reportId}')"><i class="fa-solid fa-paper-plane"></i> <span>Lưu &amp; Gửi</span></button></div></div></div></div>`;
+    const contextFilesHtml = [];
+    for (const file of referenceContext.files || []) {
+        const name = escapeHtml(file.name || 'Tệp ngữ cảnh');
+        if (String(file.type || '').startsWith('image/')) {
+            const source = escapeHtml(file.previewUrl || '');
+            contextFilesHtml.push(
+                `<div class="user-media-item-wrapper"><img src="${source}" class="user-media-item" onclick="openMediaLightbox('${source}', 'image')" alt="${name}"></div>`
+            );
+        } else {
+            contextFilesHtml.push(`<span class="user-context-file">${name}</span>`);
+        }
+    }
+    for (const media of referenceContext.reused_media || []) {
+        const name = escapeHtml(media.filename || 'Tệp ngữ cảnh');
+        const source = String(media.file_url || '');
+        if (media.type === 'image' && source) {
+            const imageUrl = escapeHtml(source.startsWith('http') ? source : `${window.location.origin}${source}`);
+            contextFilesHtml.push(
+                `<div class="user-media-item-wrapper"><img src="${imageUrl}" class="user-media-item" onclick="openMediaLightbox('${imageUrl}', 'image')" alt="${name}"></div>`
+            );
+        } else {
+            contextFilesHtml.push(`<span class="user-context-file">${name}</span>`);
+        }
+    }
+    const contextText = String(referenceContext.text || '').trim();
+    const contextUrlsHtml = (referenceContext.urls || []).map(url =>
+        `<span class="user-context-file"><i class="fa-solid fa-link" aria-hidden="true"></i> ${escapeHtml(url)}</span>`
+    );
+    const contextBlock = contextText || contextFilesHtml.length || contextUrlsHtml.length
+        ? `<div class="user-context-block"><div class="user-context-heading"><i class="fa-solid fa-book-open" aria-hidden="true"></i> Ngữ cảnh đối chiếu đã nạp</div>${contextText ? `<div class="user-context-text">${escapeHtml(contextText)}</div>` : ''}${contextFilesHtml.length || contextUrlsHtml.length ? `<div class="user-context-files">${[...contextFilesHtml, ...contextUrlsHtml].join('')}</div>` : ''}</div>`
+        : '';
+    userMsg.innerHTML = `<div class="bubble"><div class="user-bubble-wrapper" id="user-bubble-wrapper-${reportId}">${contextBlock}${mediaContainer}<div class="user-msg-text" id="user-text-${reportId}">${renderUserPromptWithPills(prompt, urls, [], urlTitles)}</div><div class="user-msg-footer" id="user-footer-${reportId}"><button type="button" class="user-edit-btn" onclick="startEditUserPrompt('${reportId}')" title="Chỉnh sửa câu hỏi này"><i class="fa-solid fa-pen"></i> <span>Sửa</span></button></div><div class="user-edit-form" id="user-edit-form-${reportId}" style="display:none;"><div class="user-edit-attachments" id="user-edit-attachments-${reportId}"></div><textarea class="user-edit-textarea" id="user-edit-input-${reportId}" placeholder="Chỉnh sửa câu hỏi..." oninput="autoResizeTextarea(this)"></textarea><div class="user-edit-actions"><button type="button" class="user-edit-btn-cancel" onclick="cancelEditUserPrompt('${reportId}')">Hủy</button><button type="button" class="user-edit-btn-submit" onclick="submitEditUserPrompt('${reportId}')"><i class="fa-solid fa-paper-plane"></i> <span>Lưu &amp; Gửi</span></button></div></div></div></div>`;
     return userMsg;
 }
 
@@ -3830,22 +3881,347 @@ function createChatUserMessage(reportId, prompt, urls, urlTitles, files, pastedI
    20. [VẤN ĐỀ 2 & 4] SEND() - STREAMING ENGINE VỚI ERROR BANNER + LIFECYCLE SYNC
    ============================================================================== */
 function toggleUploadedContextMode() {
-    useUploadedContext = !useUploadedContext;
-    const button = document.getElementById('toggleUploadedContextBtn');
-    const banner = document.getElementById('uploadedContextBanner');
-    if (button) {
-        button.setAttribute('aria-pressed', String(useUploadedContext));
-        button.setAttribute(
-            'aria-label',
-            useUploadedContext
-                ? 'Tắt nạp trực tiếp ngữ cảnh đối chiếu'
-                : 'Bật nạp trực tiếp ngữ cảnh đối chiếu'
-        );
-        button.title = useUploadedContext
-            ? 'Tắt nạp trực tiếp ngữ cảnh đối chiếu'
-            : 'Bật nạp trực tiếp ngữ cảnh đối chiếu';
+    openContextModal();
+}
+
+function copyReferenceContext(context = {}) {
+    return {
+        text: String(context.text || ''),
+        urls: [...(context.urls || [])],
+        files: [...(context.files || [])],
+        reused_media: [...(context.reused_media || [])]
+    };
+}
+
+function referenceContextHasContent(context = {}) {
+    return Boolean(
+        String(context.text || '').trim() ||
+        context.urls?.length ||
+        context.files?.length ||
+        context.reused_media?.length
+    );
+}
+
+function getActiveReferenceContext() {
+    return copyReferenceContext(
+        session_store[activeSessionId]?.referenceContext || {}
+    );
+}
+
+function renderActiveContextCard() {
+    const card = document.getElementById('activeContextCard');
+    const summary = document.getElementById('activeContextSummary');
+    if (!card || !summary) return;
+    const context = getActiveReferenceContext();
+    if (!referenceContextHasContent(context)) {
+        card.hidden = true;
+        summary.textContent = '';
+        return;
     }
-    if (banner) banner.hidden = !useUploadedContext;
+
+    const files = [...context.files, ...context.reused_media];
+    const inspectedChars = context.files.reduce(
+        (total, file) => total + Number(file.inspection?.char_count || 0),
+        0
+    );
+    const fileNames = files.length
+        ? `${files.length} tệp/ảnh`
+        : 'Không có tệp';
+    const totalChars = String(context.text || '').length + inspectedChars;
+    const charLabel = `${new Intl.NumberFormat('vi-VN').format(totalChars)} ký tự`;
+    const urlLabel = context.urls.length
+        ? ` · ${context.urls.length} URL`
+        : '';
+    const overLimit = context.files.some(file =>
+        file.inspection?.status === 'complete' &&
+        isFileOverConfiguredLimit(file.inspection)
+    );
+    summary.innerHTML = `${escapeHtml(fileNames)} · ${escapeHtml(charLabel)}${escapeHtml(urlLabel)}${overLimit ? ' · <span class="active-context-warning"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> Có tệp vượt giới hạn</span>' : ''}`;
+    card.hidden = false;
+}
+
+function renderContextPreviews() {
+    const container = document.getElementById('contextPreviews');
+    if (!container || !contextDraft) return;
+    container.innerHTML = '';
+    contextDraft.files.forEach((file, index) => {
+        const type = String(file.type || '');
+        if (type.startsWith('image/')) {
+            const image = document.createElement('div');
+            image.className = 'image-preview-container';
+            const source = file.previewUrl || '';
+            image.innerHTML = `
+                <img src="${escapeHtml(source)}" class="preview-img"
+                     onclick="openMediaLightbox('${escapeHtml(source)}', 'image')"
+                     alt="${escapeHtml(file.name || 'Ảnh ngữ cảnh')}">
+                <button type="button" class="image-preview-close-btn"
+                        onclick="removeContextFile(${index})" aria-label="Xóa ảnh">&times;</button>
+                <span class="image-preview-caption">${escapeHtml(file.name || 'Ảnh ngữ cảnh')}</span>
+            `;
+            container.appendChild(image);
+        } else {
+            const item = document.createElement('div');
+            item.className = 'file-preview-item';
+            const chip = document.createElement('div');
+            chip.className = `preview-chip${isPdfUploadFile(file) ? ' pdf-preview-chip' : ''}`;
+            const icon = type.startsWith('video/')
+                ? 'fa-video'
+                : type.startsWith('audio/')
+                    ? 'fa-microphone-lines'
+                    : isPdfUploadFile(file)
+                        ? 'fa-file-pdf'
+                        : 'fa-file';
+            chip.innerHTML = `
+                <i class="fa-solid ${icon}" aria-hidden="true"></i>
+                <span>${escapeHtml(file.name || 'Tệp ngữ cảnh')}</span>
+                <button type="button" class="pdf-preview-remove"
+                        onclick="removeContextFile(${index})" aria-label="Gỡ tệp">
+                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                </button>
+            `;
+            item.appendChild(chip);
+            if (isInspectableDocument(file)) appendFileContentStats(item, file);
+            container.appendChild(item);
+        }
+    });
+
+    contextDraft.reused_media.forEach((media, index) => {
+        const source = String(media.file_url || '');
+        if (!source) return;
+        const url = source.startsWith('http') ? source : `${window.location.origin}${source}`;
+        if (media.type === 'image') {
+            const image = document.createElement('div');
+            image.className = 'image-preview-container';
+            image.innerHTML = `
+                <img src="${escapeHtml(url)}" class="preview-img"
+                     onclick="openMediaLightbox('${escapeHtml(url)}', 'image')"
+                     alt="${escapeHtml(media.filename || 'Ảnh ngữ cảnh')}">
+                <button type="button" class="image-preview-close-btn"
+                        onclick="removeReusedContextMedia(${index})" aria-label="Xóa ảnh">&times;</button>
+                <span class="image-preview-caption">${escapeHtml(media.filename || 'Ảnh ngữ cảnh')}</span>
+            `;
+            container.appendChild(image);
+        } else {
+            const item = document.createElement('div');
+            item.className = 'file-preview-item';
+            const chip = document.createElement('div');
+            chip.className = 'preview-chip';
+            const icon = media.type === 'video' ? 'fa-video'
+                : media.type === 'audio' ? 'fa-microphone-lines' : 'fa-file';
+            chip.innerHTML = `
+                <i class="fa-solid ${icon}" aria-hidden="true"></i>
+                <span>${escapeHtml(media.filename || 'Tệp ngữ cảnh')}</span>
+                <button type="button" class="pdf-preview-remove"
+                        onclick="removeReusedContextMedia(${index})" aria-label="Gỡ tệp">
+                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                </button>
+            `;
+            item.appendChild(chip);
+            container.appendChild(item);
+        }
+    });
+
+    contextDraft.urls.forEach((url, index) => {
+        const chip = document.createElement('div');
+        chip.className = 'preview-chip';
+        chip.innerHTML = `
+            <i class="fa-solid fa-link" style="color:var(--accent-cyan)" aria-hidden="true"></i>
+            <span style="overflow-wrap:anywhere;">${escapeHtml(url)}</span>
+            <button type="button" class="pdf-preview-remove"
+                    onclick="removeContextUrl(${index})" aria-label="Gỡ URL">
+                <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+            </button>
+        `;
+        container.appendChild(chip);
+    });
+}
+
+function openContextModal() {
+    if (!activeSessionId) {
+        const session = createNewChatSession(false);
+        activeSessionId = session.id;
+    }
+    const session = session_store[activeSessionId];
+    if (!session) return;
+    session.referenceContext ||= { text: '', urls: [], files: [], reused_media: [] };
+    contextDraftSessionId = session.id;
+    contextDraft = copyReferenceContext(session.referenceContext);
+    contextDraftOriginalPreviewUrls = contextDraft.files
+        .map(file => file.previewUrl)
+        .filter(url => typeof url === 'string' && url.startsWith('blob:'));
+    const input = document.getElementById('contextInput');
+    const fileInput = document.getElementById('contextFileInput');
+    if (input) input.value = contextDraft.text;
+    if (fileInput) fileInput.value = '';
+    renderContextPreviews();
+    const modal = document.getElementById('contextModal');
+    if (modal) modal.style.display = 'flex';
+    renderActiveContextCard();
+}
+
+function discardContextDraft() {
+    const retainedUrls = new Set(contextDraftOriginalPreviewUrls);
+    for (const file of contextDraft?.files || []) {
+        if (!retainedUrls.has(file.previewUrl)) revokePreviewObjectUrl(file.previewUrl);
+    }
+    contextDraft = null;
+    contextDraftSessionId = null;
+    contextDraftOriginalPreviewUrls = [];
+}
+
+function closeContextModal() {
+    document.getElementById('contextModal')?.style.setProperty('display', 'none');
+    discardContextDraft();
+}
+
+function applyContextDraft() {
+    const session = session_store[contextDraftSessionId];
+    if (!session || !contextDraft) {
+        closeContextModal();
+        return;
+    }
+    const input = document.getElementById('contextInput');
+    if (input) contextDraft.text = input.value.trim();
+    const retainedUrls = new Set(
+        contextDraft.files
+            .map(file => file.previewUrl)
+            .filter(url => typeof url === 'string')
+    );
+    const previousUrls = new Set(
+        (session.referenceContext?.files || [])
+            .map(file => file.previewUrl)
+            .filter(url => typeof url === 'string')
+    );
+    for (const url of previousUrls) {
+        if (!retainedUrls.has(url)) revokePreviewObjectUrl(url);
+    }
+    session.referenceContext = copyReferenceContext(contextDraft);
+    document.getElementById('contextModal')?.style.setProperty('display', 'none');
+    discardContextDraft();
+    if (session.id === activeSessionId) renderActiveContextCard();
+}
+
+function clearContextDraft() {
+    if (!contextDraft) return;
+    const retainedUrls = new Set(contextDraftOriginalPreviewUrls);
+    for (const file of contextDraft.files) {
+        if (!retainedUrls.has(file.previewUrl)) revokePreviewObjectUrl(file.previewUrl);
+    }
+    contextDraft.text = '';
+    contextDraft.urls = [];
+    contextDraft.files = [];
+    contextDraft.reused_media = [];
+    const input = document.getElementById('contextInput');
+    if (input) input.value = '';
+    renderContextPreviews();
+}
+
+function clearActiveContext(event) {
+    event?.stopPropagation();
+    const session = session_store[activeSessionId];
+    if (!session) return;
+    for (const file of session.referenceContext?.files || []) {
+        revokePreviewObjectUrl(file.previewUrl);
+    }
+    session.referenceContext = { text: '', urls: [], files: [], reused_media: [] };
+    renderActiveContextCard();
+}
+
+function removeContextFile(index) {
+    if (!contextDraft || index < 0 || index >= contextDraft.files.length) return;
+    const [file] = contextDraft.files.splice(index, 1);
+    if (!contextDraftOriginalPreviewUrls.includes(file.previewUrl)) {
+        revokePreviewObjectUrl(file.previewUrl);
+    }
+    renderContextPreviews();
+}
+
+function removeReusedContextMedia(index) {
+    if (!contextDraft || index < 0 || index >= contextDraft.reused_media.length) return;
+    contextDraft.reused_media.splice(index, 1);
+    renderContextPreviews();
+}
+
+function removeContextUrl(index) {
+    if (!contextDraft) return;
+    contextDraft.urls.splice(index, 1);
+    renderContextPreviews();
+}
+
+function autoDetectAndCleanContextLinks(textarea) {
+    if (!textarea || !contextDraft) return;
+    const urlRegex = /https?:\/\/[^\s<>\"']+/gi;
+    const text = textarea.value;
+    const detected = [...text.matchAll(urlRegex)].map(match =>
+        match[0].replace(/[.,;:!?)}\]]+$/, '')
+    );
+    let changed = false;
+    for (const url of detected) {
+        const canonical = cleanCanonicalUrl(url);
+        if (canonical && !contextDraft.urls.some(item =>
+            cleanCanonicalUrl(item) === canonical
+        )) {
+            contextDraft.urls.push(url);
+            changed = true;
+        }
+    }
+    if (changed) {
+        textarea.value = text.replace(urlRegex, '').replace(/\s+/g, ' ').trim();
+        renderContextPreviews();
+    }
+}
+
+function contextFilesSelected(event) {
+    if (!contextDraft) return;
+    for (const file of Array.from(event.target.files || [])) {
+        if (contextDraft.files.length + contextDraft.reused_media.length >= currentLimits.max_files) {
+            showToast(`Đã đạt giới hạn tối đa ${currentLimits.max_files} tệp ngữ cảnh.`, 'fa-solid fa-triangle-exclamation');
+            break;
+        }
+        file.previewUrl = URL.createObjectURL(file);
+        contextDraft.files.push(file);
+        if (isInspectableDocument(file)) inspectAttachedFile(file, 'context');
+    }
+    event.target.value = '';
+    renderContextPreviews();
+}
+
+async function handleContextPasteEvent(event) {
+    if (!contextDraft) return;
+    const clipboard = event.clipboardData || event.originalEvent?.clipboardData;
+    const imageItems = Array.from(clipboard?.items || []).filter(item =>
+        item.type.startsWith('image/')
+    );
+    if (!imageItems.length) return;
+    event.preventDefault();
+    const pastedText = clipboard.getData('text/plain');
+    if (pastedText && event.target?.setRangeText) {
+        event.target.setRangeText(
+            pastedText,
+            event.target.selectionStart,
+            event.target.selectionEnd,
+            'end'
+        );
+        event.target.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    for (const [index, item] of imageItems.entries()) {
+        if (contextDraft.files.length + contextDraft.reused_media.length >= currentLimits.max_files) {
+            showToast(`Đã đạt giới hạn tối đa ${currentLimits.max_files} tệp ngữ cảnh.`, 'fa-solid fa-triangle-exclamation');
+            break;
+        }
+        const blob = item.getAsFile();
+        if (!blob?.size) continue;
+        const fileType = blob.type || item.type || 'image/png';
+        const extension = fileType.split('/')[1] || 'png';
+        const file = new File(
+            [blob],
+            `context-clipboard-${Date.now()}-${index}.${extension}`,
+            { type: fileType }
+        );
+        file.previewUrl = URL.createObjectURL(file);
+        contextDraft.files.push(file);
+    }
+    renderContextPreviews();
 }
 
 async function send(forceSend = false, payloadOverride = null) {
@@ -3865,8 +4241,17 @@ async function send(forceSend = false, payloadOverride = null) {
     );
     const requestFiles = [...(payloadOverride?.files ?? attachedFiles)];
     const requestReusedMedia = [...(payloadOverride?.reused_media ?? [])];
+    const activeContext = getActiveReferenceContext();
+    const requestContext = copyReferenceContext(
+        payloadOverride?.referenceContext || {
+            text: payloadOverride?.context_text ?? activeContext.text,
+            urls: payloadOverride?.context_urls ?? activeContext.urls,
+            files: payloadOverride?.context_files ?? activeContext.files,
+            reused_media: payloadOverride?.reused_context_media ?? activeContext.reused_media
+        }
+    );
     const requestUseUploadedContext = Boolean(
-        payloadOverride?.useUploadedContext ?? useUploadedContext
+        payloadOverride?.useUploadedContext || referenceContextHasContent(requestContext)
     );
     const requestPastedImages = payloadOverride?.pastedImages
         ? payloadOverride.pastedImages.map(image => ({ ...image }))
@@ -3886,24 +4271,12 @@ async function send(forceSend = false, payloadOverride = null) {
     }
 
     if (
-        requestUseUploadedContext &&
-        requestFiles.length === 0 &&
-        requestPastedImages.length === 0 &&
-        requestReusedMedia.length === 0
-    ) {
-        showToast(
-            "Hãy đính kèm ít nhất một tệp ngữ cảnh hoặc tắt chế độ nạp trực tiếp trước khi gửi.",
-            "fa-solid fa-triangle-exclamation"
-        );
-        return;
-    }
-
-    if (
         !prompt &&
         requestFiles.length === 0 &&
         requestPastedImages.length === 0 &&
         requestUrls.length === 0 &&
-        requestReusedMedia.length === 0
+        requestReusedMedia.length === 0 &&
+        !referenceContextHasContent(requestContext)
     ) return;
 
     if (!reserveGlobalAIRequest()) {
@@ -3940,6 +4313,8 @@ async function send(forceSend = false, payloadOverride = null) {
         currentSession = createNewChatSession(true);
         createdSession = true;
     }
+    currentSession.referenceContext = copyReferenceContext(requestContext);
+    renderActiveContextCard();
     const previousSessionTitle = currentSession.title;
     const sessionTitle = getUniqueSessionTitle(
         generateSessionTitle(prompt, requestUrls, requestFiles, requestUrlTitles),
@@ -3981,7 +4356,8 @@ async function send(forceSend = false, payloadOverride = null) {
         requestUrlTitles,
         requestFiles,
         requestPastedImages,
-        requestReusedMedia
+        requestReusedMedia,
+        requestContext
     );
     const botMsg = document.createElement('div');
     botMsg.className = 'message bot-msg';
@@ -4024,6 +4400,11 @@ async function send(forceSend = false, payloadOverride = null) {
         files: [...requestFiles],
         pasted_images: requestPastedImages.map(image => image.base64),
         reused_media: requestReusedMedia,
+        context_text: requestContext.text,
+        context_urls: [...requestContext.urls],
+        context_files: [...requestContext.files],
+        reused_context_media: [...requestContext.reused_media],
+        referenceContext: copyReferenceContext(requestContext),
         use_uploaded_context: requestUseUploadedContext,
         ocr_text: "",
         user_display: prompt || requestFiles[0]?.name || "Kiểm duyệt dữ liệu"
@@ -4037,7 +4418,11 @@ async function send(forceSend = false, payloadOverride = null) {
     formData.append('reused_media', JSON.stringify(requestReusedMedia));
     formData.append('use_uploaded_context', requestUseUploadedContext ? "true" : "false");
     formData.append('pasted_images', JSON.stringify(requestPastedImages.map(image => image.base64)));
+    formData.append('context_text', requestContext.text);
+    formData.append('context_urls', JSON.stringify(requestContext.urls));
+    formData.append('reused_context_media', JSON.stringify(requestContext.reused_media));
     requestFiles.forEach(file => formData.append('files', file));
+    requestContext.files.forEach(file => formData.append('context_files', file));
 
     const removePendingMessages = () => {
         if (activeSessionId === currentSession.id) {
@@ -4117,6 +4502,7 @@ async function send(forceSend = false, payloadOverride = null) {
                         files: [...requestFiles],
                         pastedImages: requestPastedImages.map(image => ({ ...image })),
                         reused_media: [...requestReusedMedia],
+                        referenceContext: copyReferenceContext(requestContext),
                         useUploadedContext: requestUseUploadedContext,
                         urls: [...requestUrls],
                         urlTitles: [...requestUrlTitles],
@@ -4867,6 +5253,14 @@ async function handleRegenerate(reportId) {
             currentSession.reportId = reportId;
         }
     }
+    currentSession.referenceContext = copyReferenceContext(
+        payload.referenceContext || {
+            text: payload.context_text,
+            urls: payload.context_urls,
+            files: payload.context_files,
+            reused_media: payload.reused_context_media
+        }
+    );
     let ownsReportDetail = false;
     try {
         ownsReportDetail = await acquireReportDetailOwnership(reportId, `session:${currentSession.id}`);
@@ -4886,6 +5280,7 @@ async function handleRegenerate(reportId) {
     if (activeSessionId !== currentSession.id) {
         switchChatSession(currentSession.id);
     }
+    renderActiveContextCard();
 
     const botBubble = document.getElementById(`bot-bubble-${reportId}`);
     if (!botBubble) {
@@ -4943,9 +5338,22 @@ async function handleRegenerate(reportId) {
     formData.append('url_titles', JSON.stringify(getUrlTitlesForUrls(cleanUrls, payload?.url_titles || [])));
     formData.append('reused_media', JSON.stringify(payload?.reused_media || []));
     formData.append('pasted_images', JSON.stringify(payload?.pasted_images || []));
+    const referenceContext = copyReferenceContext(
+        payload?.referenceContext || {
+            text: payload?.context_text,
+            urls: payload?.context_urls,
+            files: payload?.context_files,
+            reused_media: payload?.reused_context_media
+        }
+    );
+    formData.append('use_uploaded_context', String(referenceContextHasContent(referenceContext)));
+    formData.append('context_text', referenceContext.text);
+    formData.append('context_urls', JSON.stringify(referenceContext.urls));
+    formData.append('reused_context_media', JSON.stringify(referenceContext.reused_media));
     if (payload?.files && payload.files.length > 0) {
         payload.files.forEach(f => formData.append('files', f));
     }
+    referenceContext.files.forEach(file => formData.append('context_files', file));
 
     let fullMarkdownText = "";
     let regenError = false;
@@ -5139,7 +5547,29 @@ function registerTaskPayloadFromHistoryItem(item) {
         .replace(urlRegex, " ")
         .replace(/\s+/g, " ")
         .trim();
-    const mediaList = Array.isArray(item.media) ? [...item.media] : (item.media ? [item.media] : []);
+    const allMedia = Array.isArray(item.media) ? [...item.media] : (item.media ? [item.media] : []);
+    const contextTextItem = allMedia.find(media => media.type === 'context_text');
+    const contextUrlsItem = allMedia.find(media => media.type === 'context_urls');
+    const legacyContextMode = allMedia.some(media => media.use_uploaded_context);
+    const contextMedia = allMedia.filter(media =>
+        media.role === 'context' ||
+        media.type === 'context_text' ||
+        media.type === 'context_urls' ||
+        (legacyContextMode && media.use_uploaded_context)
+    );
+    const contextUrls = [
+        ...(contextUrlsItem?.context_urls || []),
+        ...((String(contextTextItem?.context_text || '').match(urlRegex)) || [])
+    ];
+    const contextFileMedia = contextMedia.filter(media =>
+        media.type !== 'context_text' && media.type !== 'context_urls'
+    );
+    const promptMedia = allMedia.filter(media =>
+        !contextMedia.includes(media)
+    );
+    const mediaList = legacyContextMode && !contextMedia.some(media => media.role === 'context')
+        ? []
+        : promptMedia;
     let finalPrompt = promptWithoutUrls;
     if (mediaList.length > 0 && (
         promptWithoutUrls === mediaList[0].filename ||
@@ -5155,6 +5585,16 @@ function registerTaskPayloadFromHistoryItem(item) {
         url_titles: item.url_titles || [],
         files: [],
         reused_media: mediaList,
+        context_text: String(contextTextItem?.context_text || ''),
+        context_urls: [...new Set(contextUrls)],
+        context_files: [],
+        reused_context_media: contextFileMedia,
+        referenceContext: {
+            text: String(contextTextItem?.context_text || ''),
+            urls: [...new Set(contextUrls)],
+            files: [],
+            reused_media: contextFileMedia
+        },
         ocr_text: "",
         user_display: deduplicateUrlsInText(cleanPrompt)
     };
@@ -5246,7 +5686,13 @@ async function loadHistoryItemToChatDirect(item, targetSessionOverride = null) {
         messagesBox.setAttribute('data-loaded-id', String(item.id));
         registerTaskPayloadFromHistoryItem(item);
 
-        const mediaList = Array.isArray(item.media) ? item.media : (item.media ? [item.media] : []);
+        const allMediaList = Array.isArray(item.media) ? item.media : (item.media ? [item.media] : []);
+        const payload = activeTaskPayloads[item.id] || {};
+        const mediaList = payload.reused_media || [];
+        workspaceSession.referenceContext = copyReferenceContext(
+            payload.referenceContext || {}
+        );
+        renderActiveContextCard();
         let mediaHtml = `<div class="user-preview-container" id="user-media-${item.id}" style="display:flex; flex-direction:column; gap:8px; margin-bottom:8px;"></div>`;
 
         if (mediaList.length > 0) {
@@ -5256,6 +5702,7 @@ async function loadHistoryItemToChatDirect(item, targetSessionOverride = null) {
             let docItems = [];
 
             mediaList.forEach(m => {
+                if (!m.file_url) return;
                 const fullUrl = m.file_url.startsWith('http') ? m.file_url : `${window.location.origin}${m.file_url}`;
                 if (m.type === 'image') {
                     imgItems.push(`
@@ -5299,8 +5746,15 @@ async function loadHistoryItemToChatDirect(item, targetSessionOverride = null) {
         userMsg.className = 'message user-msg';
         userMsg.id = `user-msg-${item.id}`;
 
+        const contextTextItem = allMediaList.find(media => media.type === 'context_text');
+        const contextFiles = payload.referenceContext?.reused_media || [];
+        const contextText = String(contextTextItem?.context_text || '');
+        const contextBlock = contextText || contextFiles.length || payload.referenceContext?.urls?.length
+            ? `<div class="user-context-block"><div class="user-context-heading"><i class="fa-solid fa-book-open" aria-hidden="true"></i> Ngữ cảnh đối chiếu đã nạp</div>${contextText ? `<div class="user-context-text">${escapeHtml(contextText)}</div>` : ''}${contextFiles.length || payload.referenceContext?.urls?.length ? `<div class="user-context-files">${contextFiles.map(media => `<span class="user-context-file">${escapeHtml(media.filename || 'Tệp ngữ cảnh')}</span>`).concat((payload.referenceContext?.urls || []).map(url => `<span class="user-context-file"><i class="fa-solid fa-link" aria-hidden="true"></i> ${escapeHtml(url)}</span>`)).join('')}</div>` : ''}</div>`
+            : '';
         const userContentHtml = `
         <div class="user-bubble-wrapper" id="user-bubble-wrapper-${item.id}">
+            ${contextBlock}
             ${mediaHtml}
             <div class="user-msg-text" id="user-text-${item.id}">
                 ${renderUserPromptWithPills(rawContent, item.urls, item.sources_verified, item.url_titles)}
@@ -8517,7 +8971,7 @@ function buildGuidedTourSteps() {
     add(4, 'Báo cáo, nhãn, điểm và nguồn', '#messagesContainer', 'Kết quả, nhãn kết luận, điểm tin cậy và các nguồn trích dẫn xuất hiện trong vùng này.', 'workspace');
     add(4, 'Đính kèm ảnh, video, âm thanh hoặc tài liệu', '#inputContainer .input-actions .icon-btn:first-child', 'Chọn tệp ảnh, video, âm thanh, PDF/Word/Excel và các định dạng backend hỗ trợ.', 'workspace');
     add(4, 'Chụp ảnh bằng Camera', '#inputContainer .input-actions .icon-btn:nth-child(2)', 'Chụp ảnh trực tiếp nếu trình duyệt cho phép truy cập camera.', 'workspace');
-    add(4, 'Nạp trực tiếp ngữ cảnh đối chiếu', '#toggleUploadedContextBtn', 'Bật chế độ hai bước: Exa Agent và AI kiểm tra độ tin cậy của tệp trước; nếu tệp bị kết luận SAI, hệ thống dừng. Nếu ĐÚNG, ĐÚNG MỘT PHẦN hoặc CHƯA THỂ XÁC ĐỊNH, AI dùng tệp làm nguồn đối chiếu trực tiếp và không chạy Exa cho prompt.', 'workspace');
+    add(4, 'Thêm ngữ cảnh đối chiếu', '#toggleUploadedContextBtn', 'Mở cửa sổ riêng để nhập văn bản, URL, dán ảnh, chụp camera hoặc tải tài liệu/media làm ngữ cảnh. Thẻ Context sẽ hiện phía trên khung prompt để xem và chỉnh sửa nhanh. Tệp trong Context luôn tách khỏi prompt và tệp người dùng cần kiểm chứng; cả hai nhóm có thể gửi cùng lúc. Bước 1 kiểm tra độ tin cậy của Context bằng Exa Agent và AI; nếu kết luận SAI thì dừng. Nếu ĐÚNG, ĐÚNG MỘT PHẦN hoặc CHƯA THỂ XÁC ĐỊNH, bước 2 chỉ dùng AI đối chiếu prompt với Context, không chạy Exa cho prompt. Tour không mở modal hay gửi nội dung thật.', 'workspace');
     add(4, 'Số ký tự và giới hạn của tệp', '#previews', 'Sau khi đính kèm tài liệu, xem số ký tự/số từ ngay dưới thẻ tệp. Nếu vượt cấu hình, cảnh báo cho biết giới hạn và gợi ý tăng Giới Hạn từ tệp hoặc rút gọn tài liệu.', 'workspace');
     add(4, 'Nhập câu hỏi, URL hoặc dán ảnh', '#userInput', 'Nhập câu hỏi kiểm chứng, dán URL hoặc dùng Ctrl+V để dán ảnh.', 'workspace');
     add(4, 'Kiểm Duyệt / Dừng tạo', '#sendActionBtn', 'Bắt đầu kiểm duyệt; khi tác vụ đang chạy, nút này chuyển sang dừng tạo.', 'workspace');
@@ -9227,9 +9681,16 @@ function isFileOverConfiguredLimit(inspection) {
         Number(inspection?.char_count || 0) > maxWords * 6;
 }
 
-async function inspectAttachedFile(file) {
+async function inspectAttachedFile(file, target = 'prompt') {
+    const isAttached = () => target === 'context'
+        ? Boolean(contextDraft?.files.includes(file))
+        : attachedFiles.includes(file);
+    const renderTarget = () => {
+        if (target === 'context') renderContextPreviews();
+        else renderPreviews();
+    };
     file.inspection = { status: 'loading' };
-    renderPreviews();
+    renderTarget();
     try {
         const formData = new FormData();
         formData.append('file', file);
@@ -9243,9 +9704,9 @@ async function inspectAttachedFile(file) {
         if (!response.ok) {
             throw new Error(result.detail || result.message || `Không thể đọc tệp (${response.status}).`);
         }
-        if (!attachedFiles.includes(file)) return;
+        if (!isAttached()) return;
         file.inspection = { ...result, status: 'complete' };
-        renderPreviews();
+        renderTarget();
         if (isFileOverConfiguredLimit(result)) {
             const chars = new Intl.NumberFormat('vi-VN').format(result.char_count || 0);
             const limit = new Intl.NumberFormat('vi-VN').format(
@@ -9257,9 +9718,9 @@ async function inspectAttachedFile(file) {
             );
         }
     } catch (error) {
-        if (!attachedFiles.includes(file)) return;
+        if (!isAttached()) return;
         file.inspection = { status: 'error', message: error.message };
-        renderPreviews();
+        renderTarget();
         showToast(
             `Không thể đếm nội dung tệp ${file.name}: ${error.message}`,
             'fa-solid fa-triangle-exclamation'
@@ -9661,14 +10122,16 @@ async function handleForumPasteEvent(e) {
     await handlePasteImages(e, 'directForumPreviews', 'forum');
 }
 
-async function openCamera() {
+async function openCamera(target = 'prompt') {
     const modal = document.getElementById('cameraModal');
     const video = document.getElementById('cameraFeed');
+    cameraCaptureTarget = target === 'context' ? 'context' : 'prompt';
     try {
         videoStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
         video.srcObject = videoStream;
         modal.style.display = 'flex';
     } catch (err) {
+        cameraCaptureTarget = 'prompt';
         alert("Không thể truy cập camera: " + err.message);
     }
 }
@@ -9682,12 +10145,14 @@ function closeCamera() {
     }
     if (video) video.srcObject = null;
     modal.style.display = 'none';
+    cameraCaptureTarget = 'prompt';
 }
 
-function capturePhoto() {
+function capturePhoto(target = cameraCaptureTarget) {
     const video = document.getElementById('cameraFeed');
     const canvas = document.getElementById('cameraCanvas');
     if (!video || !canvas) return;
+    const captureTarget = target === 'context' ? 'context' : cameraCaptureTarget;
 
     canvas.width = video.videoWidth || 640;
     canvas.height = video.videoHeight || 480;
@@ -9697,12 +10162,39 @@ function capturePhoto() {
     canvas.toBlob(async (blob) => {
         if (blob) {
             const file = new File([blob], `camera_${Date.now()}.jpg`, { type: 'image/jpeg' });
-            const compressed = await compressImageBase64(canvas.toDataURL('image/jpeg', 0.85));
-            file.previewUrl = compressed;
-            attachedFiles.push(file);
-            renderPreviews();
+            file.previewUrl = URL.createObjectURL(file);
+            if (captureTarget === 'context') {
+                if (!contextDraft) {
+                    revokePreviewObjectUrl(file.previewUrl);
+                    showToast("Không còn phiên ngữ cảnh đang mở để nhận ảnh chụp.", 'fa-solid fa-triangle-exclamation');
+                    closeCamera();
+                    return;
+                }
+                if (contextDraft.files.length + contextDraft.reused_media.length >= currentLimits.max_files) {
+                    revokePreviewObjectUrl(file.previewUrl);
+                    showToast(`Đã đạt giới hạn tối đa ${currentLimits.max_files} tệp ngữ cảnh.`, 'fa-solid fa-triangle-exclamation');
+                    closeCamera();
+                    return;
+                }
+                contextDraft.files.push(file);
+                renderContextPreviews();
+            } else {
+                if (attachedFiles.length >= currentLimits.max_files) {
+                    revokePreviewObjectUrl(file.previewUrl);
+                    showToast(`Đã đạt giới hạn tối đa ${currentLimits.max_files} tệp.`, 'fa-solid fa-triangle-exclamation');
+                    closeCamera();
+                    return;
+                }
+                attachedFiles.push(file);
+                renderPreviews();
+            }
             closeCamera();
-            showToast("Đã chụp và đính kèm ảnh thành công!", "fa-solid fa-camera");
+            showToast(
+                captureTarget === 'context'
+                    ? "Đã chụp và thêm ảnh vào ngữ cảnh đối chiếu!"
+                    : "Đã chụp và đính kèm ảnh thành công!",
+                "fa-solid fa-camera"
+            );
         }
     }, 'image/jpeg', 0.85);
 }
@@ -9924,6 +10416,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     const chatInput = document.getElementById('userInput');
     if (chatInput) {
         chatInput.addEventListener('paste', handleChatPasteEvent);
+    }
+    const contextInput = document.getElementById('contextInput');
+    if (contextInput) {
+        contextInput.addEventListener('paste', handleContextPasteEvent);
     }
     const heroInput = document.getElementById('heroQuickInput');
     if (heroInput) {

@@ -4608,6 +4608,13 @@ async def _uploaded_context_review_stream(
     temperature: float,
     cancel_check: Optional[Callable[[], Any]],
     sources_collector: Optional[list],
+    *,
+    reference_context_parts: Optional[list] = None,
+    reference_context_text: str = "",
+    context_urls: Optional[list] = None,
+    context_media_meta: Optional[list] = None,
+    prompt_parts: Optional[list] = None,
+    prompt_urls: Optional[list] = None,
 ):
     yield "---THINKING_START---\n"
     yield (
@@ -4624,10 +4631,42 @@ async def _uploaded_context_review_stream(
         ) * config.MAX_FILE_CHARS_PER_WORD,
         config.MAX_MODEL_CONTEXT_TOKENS * 3,
     )
+    context_parts = list(
+        reference_context_parts
+        if reference_context_parts is not None
+        else context_files_content
+    )
+    clean_context_text = str(reference_context_text or "").strip()
+    if clean_context_text:
+        context_parts.insert(0, {
+            "type": "text",
+            "text": (
+                "=== VĂN BẢN NGỮ CẢNH ĐỐI CHIẾU ===\n"
+                f"{clean_context_text}\n"
+                "=== HẾT VĂN BẢN NGỮ CẢNH ĐỐI CHIẾU ==="
+            ),
+        })
+    extracted_context_urls = re.findall(
+        r"https?://[^\s<>\"']+", clean_context_text, flags=re.IGNORECASE
+    )
+    clean_context_urls = deduplicate_urls([
+        *(context_urls or []),
+        *(url.rstrip(".,;:!?)]}") for url in extracted_context_urls),
+    ])
+    review_media_meta = (
+        context_media_meta
+        if context_media_meta is not None
+        else [
+            item for item in (media_meta or [])
+            if not isinstance(item, dict)
+            or item.get("role") == "context"
+            or item.get("use_uploaded_context")
+        ]
+    )
     context_normalized = await normalize_input_data(
         "",
-        context_files_content,
-        [],
+        context_parts,
+        clean_context_urls,
         max_chars=max_chars,
     )
     context_content = list(context_normalized["contents"])
@@ -4677,13 +4716,14 @@ async def _uploaded_context_review_stream(
         (
             "Đánh giá độ tin cậy của nội dung trong tệp ngữ cảnh. Chỉ tạo truy vấn "
             "Exa cho mệnh đề công khai có thể kiểm chứng độc lập; tài liệu nội bộ "
-            "không có dữ kiện công khai phải để agent_query rỗng."
+            "không có dữ kiện công khai phải để agent_query rỗng. Các URL được nạp "
+            "cũng là nguồn ngữ cảnh cần được Exa đọc và đối chiếu."
         ),
         max_results_limit=result_limit,
         request_received_at=received_at,
         reasoning_enabled=settings["reasoning_enabled"],
         temperature=temperature,
-        media_meta=media_meta,
+        media_meta=review_media_meta,
         seed=context_seed,
     )
     if plan["decision"] == "reject" and plan["category"] == "safety":
@@ -4697,19 +4737,25 @@ async def _uploaded_context_review_stream(
         and plan.get("agent_query")
         and plan.get("atomic_claims")
     )
+    should_check_context_urls = bool(context_normalized["urls"])
     agent_result = {"run_id": "", "structured": None, "text": "", "grounding": []}
     sources = []
     exa_error = ""
     exa_key = str(settings.get("exa_api_key") or "").strip()
-    if public_claims and exa_key:
+    if (public_claims or should_check_context_urls) and exa_key:
         yield "- Bước 1: Exa Agent đang đối chiếu các luận điểm công khai trong tệp.\n"
         try:
+            context_agent_query = (
+                plan.get("agent_query")
+                or "Đánh giá độ tin cậy và nội dung của các URL ngữ cảnh đối chiếu."
+            )
             agent_result = await exa_search.run_exa_agent(
-                plan["agent_query"],
+                context_agent_query,
                 exa_key,
                 settings=settings,
                 request_received_at=received_at,
-                atomic_claims=plan["atomic_claims"],
+                urls=context_normalized["urls"],
+                atomic_claims=plan.get("atomic_claims") or [],
                 cancel_check=cancel_check,
             )
             sources = _register_agent_sources(
@@ -4723,7 +4769,7 @@ async def _uploaded_context_review_stream(
             exa_error = format_friendly_ai_error(exc)
             print(f"[UPLOADED CONTEXT EXA ERROR]: {exa_error}")
             yield f"- Exa Agent chưa thể hoàn tất tra cứu: {exa_error}\n"
-    elif public_claims:
+    elif public_claims or should_check_context_urls:
         exa_error = "Chưa cấu hình Exa API Key."
         yield "- Không có Exa API Key; bước kiểm chứng công khai được giữ ở trạng thái chưa xác định.\n"
     else:
@@ -4821,7 +4867,11 @@ async def _uploaded_context_review_stream(
 
     trust_meta = extract_verdict_and_score(trust_report)
     trust_verdict = trust_meta["verdict"]
-    if (not public_claims or exa_error or not sources) and trust_verdict == "SAI":
+    if (
+        (not public_claims and not should_check_context_urls)
+        or exa_error
+        or not sources
+    ) and trust_verdict == "SAI":
         trust_report = re.sub(
             r"🔴\s*\[?SAI\]?",
             "🟡 [CHƯA THỂ XÁC ĐỊNH]",
@@ -4866,17 +4916,23 @@ async def _uploaded_context_review_stream(
         received_at,
         comparison_instructions,
     )
+    normalized_prompt_parts = await normalize_input_data(
+        "",
+        prompt_parts or [],
+        prompt_urls or [],
+        max_chars=max_chars,
+    )
     prompt_content = [{
         "type": "text",
         "text": (
-            "=== LUẬN ĐIỂM / PROMPT CỦA NGƯỜI DÙNG ===\n"
+            "=== LUẬN ĐIỂM / CÂU HỎI CỦA NGƯỜI DÙNG ===\n"
             f"{user_prompt.strip() or 'Hãy thẩm định nội dung tài liệu đã nạp.'}"
-            "\n=== HẾT LUẬN ĐIỂM NGƯỜI DÙNG ==="
+            "\n=== HẾT LUẬN ĐIỂM / CÂU HỎI NGƯỜI DÙNG ==="
         ),
     }]
     fitted_comparison_content, _ = _fit_context_to_token_budget(
         comparison_system,
-        prompt_content + context_content,
+        prompt_content + normalized_prompt_parts["contents"] + context_content,
         "",
         max_tokens=context_tokens,
         prioritize_user_content=True,
@@ -4945,6 +5001,10 @@ async def ai_engine(
     search_queries_collector: list = None,
     use_uploaded_context: bool = False,
     context_files_content: Optional[list] = None,
+    reference_context_parts: Optional[list] = None,
+    reference_context_text: str = "",
+    context_urls: Optional[list] = None,
+    context_media_meta: Optional[list] = None,
 ):
     received_at = request_received_at or datetime.datetime.now().astimezone()
     settings = config.get_effective_config(user_settings)
@@ -4979,6 +5039,12 @@ async def ai_engine(
                 temperature=temperature,
                 cancel_check=cancel_check,
                 sources_collector=sources_collector,
+                reference_context_parts=reference_context_parts,
+                reference_context_text=reference_context_text,
+                context_urls=context_urls,
+                context_media_meta=context_media_meta,
+                prompt_parts=contents or [],
+                prompt_urls=found_urls,
             ):
                 yield chunk
             return

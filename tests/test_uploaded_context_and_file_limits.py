@@ -1,10 +1,14 @@
 import asyncio
+from io import BytesIO
 import json
+import os
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx
+from starlette.datastructures import Headers, UploadFile
 
 import auth
 import config
@@ -37,6 +41,7 @@ class UploadedContextReviewTests(unittest.IsolatedAsyncioTestCase):
         public_claim: bool = True,
     ):
         prompt = "PROMPT_PRIVATE_USER_CLAIM"
+        prompt_attachment = "PROMPT_ATTACHMENT_PRIVATE"
         context = (
             "--- NỘI DUNG TỆP (report.txt) ---\n"
             "Tài liệu công bố số liệu năm 2025.\n"
@@ -90,11 +95,25 @@ class UploadedContextReviewTests(unittest.IsolatedAsyncioTestCase):
         ):
             chunks = [
                 chunk async for chunk in core.ai_engine(
-                    contents=[{"type": "text", "text": "PROMPT MUST NOT BE HERE"}],
+                    contents=[{"type": "text", "text": prompt_attachment}],
                     context_files_content=[{"type": "text", "text": context}],
                     use_uploaded_context=True,
                     raw_prompt=prompt,
-                    media_meta=[{"type": "document", "filename": "report.txt"}],
+                    media_meta=[{
+                        "type": "document",
+                        "filename": "report.txt",
+                        "role": "context",
+                    }],
+                    reference_context_parts=[{
+                        "type": "text",
+                        "text": context,
+                    }],
+                    reference_context_text="CONTEXT_TEXT_PRIVATE",
+                    context_media_meta=[{
+                        "type": "document",
+                        "filename": "report.txt",
+                        "role": "context",
+                    }],
                     user_settings={
                         "api_key": "test-key",
                         "exa_api_key": "test-exa-key",
@@ -112,6 +131,8 @@ class UploadedContextReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(messages), 1)
         self.assertEqual(exa.await_count, 1)
         self.assertNotIn(prompt, json.dumps(messages[0], ensure_ascii=False))
+        self.assertNotIn("PROMPT_ATTACHMENT_PRIVATE", json.dumps(messages[0], ensure_ascii=False))
+        self.assertIn("CONTEXT_TEXT_PRIVATE", json.dumps(messages[0], ensure_ascii=False))
         self.assertIn("Ngữ cảnh được nạp bị phát hiện SAI", output)
         self.assertIn("từ chối", output.lower())
         self.assertNotIn("được xem là nguồn đủ tin cậy", output)
@@ -134,6 +155,8 @@ class UploadedContextReviewTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(exa.await_count, 1)
                 self.assertEqual(gatekeeper.await_count, 1)
                 self.assertIn(prompt, json.dumps(messages[1], ensure_ascii=False))
+                self.assertIn("PROMPT_ATTACHMENT_PRIVATE", json.dumps(messages[1], ensure_ascii=False))
+                self.assertIn("CONTEXT_TEXT_PRIVATE", json.dumps(messages[1], ensure_ascii=False))
                 self.assertNotIn(prompt, exa.await_args.args[0])
                 self.assertIn("không chạy Exa cho prompt", output)
                 self.assertTrue(output.endswith("---SOURCES_JSON---\n[]"))
@@ -145,6 +168,145 @@ class UploadedContextReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(messages), 2)
         self.assertEqual(exa.await_count, 0)
         self.assertIn("tài liệu nội bộ", output)
+
+    async def _run_chat_upload_case(
+        self,
+        *,
+        use_uploaded_context,
+        context_text="",
+        include_context_file=False,
+    ):
+        captured = {}
+
+        async def fake_ai_engine(**kwargs):
+            captured["ai"] = kwargs
+            yield "# Báo cáo kiểm duyệt\n"
+            yield "---SOURCES_JSON---\n[]"
+
+        def fake_database_operation(operation, *args, **kwargs):
+            if operation is auth.validate_user_api_keys:
+                return True, "", {
+                    "api_key": "test-key",
+                    "exa_api_key": "test-exa-key",
+                    "uses_shared_trial": False,
+                    "max_prompt_words": 3500,
+                    "max_files": 5,
+                    "max_url_words": 3500,
+                    "max_audio_words": 3500,
+                    "max_file_words": 6000,
+                }
+            if operation is core.create_initial_fact_check:
+                captured["initial_metadata"] = kwargs["media_meta"]
+            return None
+
+        request = main.Request({
+            "type": "http",
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/api/chat",
+            "raw_path": b"/api/chat",
+            "query_string": b"",
+            "headers": [],
+            "client": ("127.0.0.1", 1234),
+            "server": ("testserver", 80),
+        })
+        request.is_disconnected = AsyncMock(return_value=False)
+        prompt_file = UploadFile(
+            filename="prompt.txt",
+            file=BytesIO(b"prompt file"),
+            headers=Headers({"content-type": "text/plain"}),
+        )
+        context_file = UploadFile(
+            filename="context.txt",
+            file=BytesIO(b"context file"),
+            headers=Headers({"content-type": "text/plain"}),
+        )
+
+        def process_file(filename, _data, _content_type):
+            return ([{"type": "text", "text": f"FILE_CONTENT:{filename}"}], filename)
+
+        with tempfile.TemporaryDirectory() as upload_dir:
+            os.makedirs(upload_dir, exist_ok=True)
+            with (
+                patch.object(main, "UPLOAD_DIR", upload_dir),
+                patch.object(main, "task_manager", main.AsyncTaskManager()),
+                patch.object(
+                    main,
+                    "_load_current_user_for_request",
+                    return_value={"id": "context-isolation-user", "username": "tester"},
+                ),
+                patch.object(main, "_run_with_database", side_effect=fake_database_operation),
+                patch.object(
+                    main,
+                    "_acquire_ai_slot_with_retry",
+                    new=AsyncMock(return_value=True),
+                ),
+                patch.object(main, "_release_ai_slot_safely"),
+                patch.object(main, "_persist_chat_status_async", new=AsyncMock()),
+                patch.object(main, "_schedule_report_persist"),
+                patch.object(main.core, "ai_engine", new=fake_ai_engine),
+                patch.object(main, "process_uploaded_file", side_effect=process_file),
+                patch.object(
+                    main,
+                    "_limit_uploaded_document",
+                    side_effect=lambda parts, text, *_args: (parts, text),
+                ),
+            ):
+                response = await main.chat_endpoint(
+                    request,
+                    prompt="PROMPT_CLAIM",
+                    urls="[]",
+                    url_titles="[]",
+                    report_id="",
+                    reused_media="[]",
+                    use_uploaded_context="true" if use_uploaded_context else "false",
+                    context_text=context_text,
+                    context_urls="[]",
+                    reused_context_media="[]",
+                    benchmark_api_key="",
+                    files=[prompt_file],
+                    context_files=[context_file] if include_context_file else [],
+                )
+                chunks = [chunk async for chunk in response.body_iterator]
+                self.assertTrue(chunks)
+        return captured
+
+    async def test_chat_keeps_prompt_upload_and_explicit_context_separate(self):
+        captured = await self._run_chat_upload_case(
+            use_uploaded_context=True,
+            context_text="CONTEXT_TEXT_PRIVATE",
+            include_context_file=True,
+        )
+        ai_args = captured["ai"]
+        prompt_contents = json.dumps(ai_args["contents"], ensure_ascii=False)
+        context_parts = json.dumps(ai_args["reference_context_parts"], ensure_ascii=False)
+        self.assertIn("PROMPT_CLAIM", prompt_contents)
+        self.assertIn("FILE_CONTENT:prompt.txt", prompt_contents)
+        self.assertNotIn("CONTEXT_TEXT_PRIVATE", prompt_contents)
+        self.assertNotIn("FILE_CONTENT:context.txt", prompt_contents)
+        self.assertIn("CONTEXT_TEXT_PRIVATE", ai_args["reference_context_text"])
+        self.assertIn("FILE_CONTENT:context.txt", context_parts)
+        roles = {item["filename"]: item["role"] for item in captured["initial_metadata"]}
+        self.assertEqual(roles["prompt.txt"], "prompt")
+        self.assertEqual(roles["context.txt"], "context")
+        self.assertEqual(roles["Văn bản ngữ cảnh đối chiếu"], "context")
+
+    async def test_legacy_uploaded_context_falls_back_to_prompt_files(self):
+        captured = await self._run_chat_upload_case(
+            use_uploaded_context=True,
+            include_context_file=False,
+        )
+        ai_args = captured["ai"]
+        self.assertNotIn("FILE_CONTENT:prompt.txt", json.dumps(ai_args["contents"]))
+        self.assertIn(
+            "FILE_CONTENT:prompt.txt",
+            json.dumps(ai_args["reference_context_parts"]),
+        )
+        self.assertEqual(
+            captured["initial_metadata"][0]["role"],
+            "context",
+        )
 
     async def test_file_word_setting_expands_core_context_budget(self):
         document_text = "Nội dung dài " * 3000

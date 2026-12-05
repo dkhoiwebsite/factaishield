@@ -3007,8 +3007,12 @@ async def chat_endpoint(
     report_id: str = Form(""),
     reused_media: str = Form("[]"),
     use_uploaded_context: str = Form("false"),
+    context_text: str = Form(""),
+    context_urls: str = Form("[]"),
+    reused_context_media: str = Form("[]"),
     benchmark_api_key: str = Form(""),
     files: List[UploadFile] = File(None),
+    context_files: List[UploadFile] = File(None),
 ):
     slot_acquired = False
     slot_transferred_to_stream = False
@@ -3112,22 +3116,70 @@ async def chat_endpoint(
         max_file_words = int(
             user_cfg.get("max_file_words", config.DEFAULT_MAX_FILE_WORDS)
         )
-        use_uploaded_context = str(use_uploaded_context).strip().lower() in {
-            "true", "1", "yes", "on"
-        }
+        use_uploaded_context = (
+            isinstance(use_uploaded_context, str)
+            and use_uploaded_context.strip().lower() in {"true", "1", "yes", "on"}
+        )
+        context_text = context_text if isinstance(context_text, str) else ""
+        files = files if isinstance(files, list) else []
+        context_files = context_files if isinstance(context_files, list) else []
 
-        try:
-            parsed_reused_media = json.loads(reused_media) if reused_media else []
-        except Exception:
-            parsed_reused_media = []
-        if not isinstance(parsed_reused_media, list):
-            parsed_reused_media = []
-        if use_uploaded_context and not files and not parsed_reused_media:
+        def parse_form_list(
+            raw_value: str,
+            field_name: str,
+            item_type: Optional[type] = None,
+        ) -> list:
+            if not isinstance(raw_value, str):
+                return []
+            try:
+                value = json.loads(raw_value) if raw_value else []
+            except json.JSONDecodeError as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Trường {field_name} không chứa danh sách JSON hợp lệ.",
+                ) from exc
+            if not isinstance(value, list):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Trường {field_name} phải là một danh sách.",
+                )
+            if item_type and any(not isinstance(item, item_type) for item in value):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Các phần tử trong {field_name} không hợp lệ.",
+                )
+            return value
+
+        parsed_reused_media = parse_form_list(
+            reused_media, "reused_media", dict
+        )
+        parsed_context_media = parse_form_list(
+            reused_context_media, "reused_context_media", dict
+        )
+        parsed_context_urls = parse_form_list(
+            context_urls, "context_urls", str
+        )
+        parsed_urls = parse_form_list(urls, "urls", str)
+        parsed_url_titles = parse_form_list(url_titles, "url_titles")
+        context_text = str(context_text or "").strip()
+        has_separate_context = bool(
+            context_text
+            or parsed_context_urls
+            or context_files
+            or parsed_context_media
+        )
+        legacy_uploaded_context = bool(
+            use_uploaded_context
+            and not has_separate_context
+            and (files or parsed_reused_media)
+        )
+        use_uploaded_context = bool(has_separate_context or legacy_uploaded_context)
+        if use_uploaded_context and not has_separate_context and not legacy_uploaded_context:
             raise HTTPException(
                 status_code=400,
                 detail=(
-                    "Hãy đính kèm ít nhất một tệp ngữ cảnh hoặc tắt chế độ "
-                    "Nạp trực tiếp ngữ cảnh đối chiếu trước khi gửi."
+                    "Hãy nhập văn bản, URL hoặc đính kèm ít nhất một tệp ngữ cảnh "
+                    "trước khi gửi."
                 ),
             )
 
@@ -3138,23 +3190,25 @@ async def chat_endpoint(
         if prompt_word_count > max_prompt_words:
             raise HTTPException(status_code=400, detail=f"Nội dung prompt vượt quá giới hạn {max_prompt_words} từ.")
 
-        if files and len(files) > max_files:
+        if not legacy_uploaded_context and files and len(files) > max_files:
             raise HTTPException(status_code=400, detail=f"Chỉ cho phép tải lên tối đa {max_files} tệp cùng lúc.")
+        if context_files and len(context_files) > max_files:
+            raise HTTPException(status_code=400, detail=f"Chỉ cho phép tải lên tối đa {max_files} tệp ngữ cảnh cùng lúc.")
+        if legacy_uploaded_context and files and len(files) > max_files:
+            raise HTTPException(status_code=400, detail=f"Chỉ cho phép tải lên tối đa {max_files} tệp ngữ cảnh cùng lúc.")
 
         context_data = []
         context_files_content = []
+        reference_context_parts = []
+        reference_context_text = context_text
         user_display_parts = []
         media_metadata_list = []
+        context_media_meta = []
         crawled_url_text = ""
 
         if raw_prompt_text:
             context_data.append(raw_prompt_text)
             user_display_parts.append(raw_prompt_text)
-
-        try:
-            parsed_urls = json.loads(urls) if urls else []
-        except Exception:
-            parsed_urls = []
 
         prompt_urls = [
             match.rstrip(".,;:!?)]}")
@@ -3163,12 +3217,6 @@ async def chat_endpoint(
         clean_parsed_urls = core.deduplicate_urls(
             [*(parsed_urls if isinstance(parsed_urls, list) else []), *prompt_urls]
         )
-        try:
-            parsed_url_titles = json.loads(url_titles) if url_titles else []
-        except Exception:
-            parsed_url_titles = []
-        if not isinstance(parsed_url_titles, list):
-            parsed_url_titles = []
         for u in clean_parsed_urls:
             canon = core.clean_canonical_url(u)
             if canon not in raw_prompt_text.lower():
@@ -3185,111 +3233,186 @@ async def chat_endpoint(
             url_text_limited = truncate_words(crawled_url_text, max_url_words)
             context_data.append(url_text_limited)
 
-        if parsed_reused_media:
-            for m in parsed_reused_media:
-                file_url = m.get("file_url", "")
-                filename = os.path.basename(m.get("filename", ""))
-                media_type = m.get("type", "document")
-                extracted_txt = m.get("extracted_text", "")
+        async def append_existing_media(media: dict, role: str) -> None:
+            file_url = str(media.get("file_url") or "")
+            filename = os.path.basename(str(media.get("filename") or ""))
+            media_type = str(media.get("type") or "document")
+            extracted_text = str(media.get("extracted_text") or "")
+            relative_path = file_url.lstrip("/")
+            if not os.path.exists(relative_path):
+                alternate_path = os.path.join(UPLOAD_DIR, filename)
+                if os.path.exists(alternate_path):
+                    relative_path = alternate_path
+            if not os.path.exists(relative_path):
+                return
 
-                rel_path = file_url.lstrip("/")
-                if not os.path.exists(rel_path):
-                    alt_path = os.path.join(UPLOAD_DIR, filename)
-                    if os.path.exists(alt_path):
-                        rel_path = alt_path
-
-                if os.path.exists(rel_path):
-                    with open(rel_path, "rb") as f_in:
-                        file_bytes = f_in.read()
-
-                    ext = filename.split('.')[-1].lower() if '.' in filename else ""
-                    c_type = ""
-                    if media_type == "image":
-                        c_type = f"image/{ext if ext else 'png'}"
-                    elif media_type == "video":
-                        c_type = f"video/{ext if ext else 'mp4'}"
-                    elif media_type == "audio":
-                        c_type = f"audio/{ext if ext else 'mp3'}"
-
-                    processed_parts, new_extracted_txt = await anyio.to_thread.run_sync(
-                        process_uploaded_file, filename, file_bytes, c_type
-                    )
-                    if media_type == "document":
-                        processed_parts, new_extracted_txt = _limit_uploaded_document(
-                            processed_parts,
-                            new_extracted_txt,
-                            filename,
-                            max_file_words,
-                        )
-                    context_data.extend(processed_parts)
-                    context_files_content.extend(processed_parts)
-
-                    if media_type == "audio" and new_extracted_txt:
-                        new_extracted_txt = truncate_words(new_extracted_txt, max_audio_words)
-
-                    media_metadata_list.append({
-                        "type": media_type,
-                        "file_url": file_url,
-                        "filename": filename,
-                        "extracted_text": new_extracted_txt[:1500] if new_extracted_txt else extracted_txt[:1500],
-                        "use_uploaded_context": use_uploaded_context,
-                    })
-
-        if files:
-            for file in files:
-                if not file.filename:
-                    continue
-                file_bytes = await file.read()
-                timestamp_prefix = int(datetime.datetime.now().timestamp())
-                original_filename = os.path.basename(file.filename.replace("\\", "/"))
-                safe_filename = re.sub(
-                    r'[<>:"/\\|?*\x00-\x1f]',
-                    "_",
-                    original_filename
-                ).strip(" .") or "tep_tai_len"
-                unique_filename = f"{timestamp_prefix}_{safe_filename}"
-                saved_filepath = os.path.join(UPLOAD_DIR, unique_filename)
-
-                with open(saved_filepath, "wb") as f_out:
-                    f_out.write(file_bytes)
-
-                ext = safe_filename.split('.')[-1].lower() if '.' in safe_filename else ""
-                c_type = file.content_type or ""
-                media_type = "document"
-                if c_type.startswith("image/") or ext in ["jpg", "jpeg", "png", "webp", "gif", "bmp"]:
-                    media_type = "image"
-                elif c_type.startswith("video/") or audio_transcriber.is_video_extension(ext):
-                    media_type = "video"
-                elif c_type.startswith("audio/") or audio_transcriber.is_audio_extension(ext):
-                    media_type = "audio"
-
-                processed_parts, extracted_txt = await anyio.to_thread.run_sync(
-                    process_uploaded_file, safe_filename, file_bytes, c_type
+            with open(relative_path, "rb") as media_file:
+                file_bytes = media_file.read()
+            extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+            content_type = ""
+            if media_type == "image":
+                content_type = f"image/{extension or 'png'}"
+            elif media_type == "video":
+                content_type = f"video/{extension or 'mp4'}"
+            elif media_type == "audio":
+                content_type = f"audio/{extension or 'mp3'}"
+            processed_parts, new_extracted_text = await anyio.to_thread.run_sync(
+                process_uploaded_file, filename, file_bytes, content_type
+            )
+            if media_type == "document":
+                processed_parts, new_extracted_text = _limit_uploaded_document(
+                    processed_parts, new_extracted_text, filename, max_file_words
                 )
-                if media_type == "document":
-                    processed_parts, extracted_txt = _limit_uploaded_document(
-                        processed_parts,
-                        extracted_txt,
-                        original_filename,
-                        max_file_words,
-                    )
-                context_data.extend(processed_parts)
+            if media_type == "audio" and new_extracted_text:
+                new_extracted_text = truncate_words(new_extracted_text, max_audio_words)
+
+            metadata = {
+                **media,
+                "type": media_type,
+                "file_url": file_url,
+                "filename": filename,
+                "extracted_text": (
+                    new_extracted_text[:1500]
+                    if new_extracted_text else extracted_text[:1500]
+                ),
+                "role": role,
+                "use_uploaded_context": role == "context",
+            }
+            if role == "context":
+                reference_context_parts.extend(processed_parts)
                 context_files_content.extend(processed_parts)
+                context_media_meta.append(metadata)
+            else:
+                context_data.extend(processed_parts)
+                media_metadata_list.append(metadata)
 
-                if media_type == "audio" and extracted_txt:
-                    extracted_txt = truncate_words(extracted_txt, max_audio_words)
+        async def append_uploaded_file(upload: UploadFile, role: str) -> None:
+            if not upload.filename:
+                return
+            file_bytes = await upload.read()
+            original_filename = os.path.basename(upload.filename.replace("\\", "/"))
+            safe_filename = re.sub(
+                r'[<>:"/\\|?*\x00-\x1f]',
+                "_",
+                original_filename,
+            ).strip(" .") or "tep_tai_len"
+            unique_filename = (
+                f"{int(datetime.datetime.now().timestamp())}_{uuid.uuid4().hex[:8]}_"
+                f"{safe_filename}"
+            )
+            with open(os.path.join(UPLOAD_DIR, unique_filename), "wb") as output_file:
+                output_file.write(file_bytes)
 
-                media_metadata_list.append({
-                    "type": media_type,
-                    "file_url": f"/uploads/{unique_filename}",
-                    "filename": original_filename,
-                    "extracted_text": extracted_txt[:1500] if extracted_txt else "",
-                    "use_uploaded_context": use_uploaded_context,
-                })
+            extension = safe_filename.rsplit(".", 1)[-1].lower() if "." in safe_filename else ""
+            content_type = upload.content_type or ""
+            media_type = "document"
+            if content_type.startswith("image/") or extension in {
+                "jpg", "jpeg", "png", "webp", "gif", "bmp"
+            }:
+                media_type = "image"
+            elif content_type.startswith("video/") or audio_transcriber.is_video_extension(extension):
+                media_type = "video"
+            elif content_type.startswith("audio/") or audio_transcriber.is_audio_extension(extension):
+                media_type = "audio"
+
+            processed_parts, extracted_text = await anyio.to_thread.run_sync(
+                process_uploaded_file, safe_filename, file_bytes, content_type
+            )
+            if media_type == "document":
+                processed_parts, extracted_text = _limit_uploaded_document(
+                    processed_parts,
+                    extracted_text,
+                    original_filename,
+                    max_file_words,
+                )
+            if media_type == "audio" and extracted_text:
+                extracted_text = truncate_words(extracted_text, max_audio_words)
+
+            metadata = {
+                "type": media_type,
+                "file_url": f"/uploads/{unique_filename}",
+                "filename": original_filename,
+                "extracted_text": extracted_text[:1500] if extracted_text else "",
+                "role": role,
+                "use_uploaded_context": role == "context",
+            }
+            if role == "context":
+                reference_context_parts.extend(processed_parts)
+                context_files_content.extend(processed_parts)
+                context_media_meta.append(metadata)
+            else:
+                context_data.extend(processed_parts)
+                media_metadata_list.append(metadata)
+
+        for media in parsed_reused_media:
+            role = (
+                "context"
+                if legacy_uploaded_context
+                or media.get("role") == "context"
+                or media.get("use_uploaded_context")
+                else "prompt"
+            )
+            await append_existing_media(media, role)
+        for media in parsed_context_media:
+            await append_existing_media(media, "context")
+
+        for upload in files or []:
+            await append_uploaded_file(
+                upload,
+                "context" if legacy_uploaded_context else "prompt",
+            )
+        for upload in context_files or []:
+            await append_uploaded_file(upload, "context")
+
+        context_text_urls = [
+            match.rstrip(".,;:!?)]}")
+            for match in re.findall(
+                r"https?://[^\s<>\"']+", reference_context_text, flags=re.IGNORECASE
+            )
+        ]
+        clean_context_urls = core.deduplicate_urls([
+            *(url for url in parsed_context_urls if isinstance(url, str)),
+            *context_text_urls,
+        ])
+        if reference_context_text:
+            context_media_meta.append({
+                "type": "context_text",
+                "role": "context",
+                "filename": "Văn bản ngữ cảnh đối chiếu",
+                "extracted_text": reference_context_text[:1500],
+                "context_text": reference_context_text,
+            })
+        if clean_context_urls:
+            context_media_meta.append({
+                "type": "context_urls",
+                "role": "context",
+                "context_urls": clean_context_urls,
+            })
+            context_url_results = await anyio.to_thread.run_sync(
+                core.scrape_urls_parallel,
+                clean_context_urls,
+                max(3000, max_url_words * 20),
+            )
+            for context_url, scraped_text in context_url_results.items():
+                if scraped_text:
+                    reference_context_parts.append({
+                        "type": "text",
+                        "text": (
+                            f"=== NỘI DUNG URL NGỮ CẢNH ({context_url}) ===\n"
+                            f"{truncate_words(scraped_text, max_url_words)}\n"
+                            "=== HẾT NỘI DUNG URL NGỮ CẢNH ==="
+                        ),
+                    })
 
         final_report_id = report_id.strip() if report_id and report_id.strip() else f"fact_{int(datetime.datetime.now().timestamp())}_{random.randint(100, 999)}"
 
-        if not context_data and report_id:
+        if (
+            not context_data
+            and not reference_context_parts
+            and not reference_context_text
+            and not clean_context_urls
+            and report_id
+        ):
             old_record = await anyio.to_thread.run_sync(
                 _run_with_database, core.get_report_by_id, report_id
             )
@@ -3306,6 +3429,12 @@ async def chat_endpoint(
                     context_data.append("\n\n".join(crawled_results))
                 if old_record.get("media"):
                     for om in old_record["media"]:
+                        media_role = (
+                            "context"
+                            if om.get("role") == "context"
+                            or om.get("use_uploaded_context")
+                            else "prompt"
+                        )
                         rel_p = om.get("file_url", "").lstrip("/")
                         if os.path.exists(rel_p):
                             with open(rel_p, "rb") as fl:
@@ -3313,27 +3442,48 @@ async def chat_endpoint(
                             pp, _ = await anyio.to_thread.run_sync(
                                 process_uploaded_file, om.get("filename", "file"), fb, ""
                             )
-                            context_data.extend(pp)
-                            context_files_content.extend(pp)
-                            media_metadata_list.append({
+                            target_parts = (
+                                reference_context_parts
+                                if media_role == "context" else context_data
+                            )
+                            target_parts.extend(pp)
+                            if media_role == "context":
+                                context_files_content.extend(pp)
+                            target_metadata = (
+                                context_media_meta
+                                if media_role == "context" else media_metadata_list
+                            )
+                            target_metadata.append({
                                 **om,
-                                "use_uploaded_context": use_uploaded_context,
+                                "role": media_role,
+                                "use_uploaded_context": media_role == "context",
                             })
 
-        if not context_data:
+        if (
+            not context_data
+            and not reference_context_parts
+            and not reference_context_text
+            and not clean_context_urls
+        ):
             raise HTTPException(status_code=400, detail="Không có dữ liệu đầu vào để phân tích.")
-        if use_uploaded_context and not context_files_content:
+        if (
+            use_uploaded_context
+            and not reference_context_parts
+            and not reference_context_text
+            and not clean_context_urls
+        ):
             raise HTTPException(
                 status_code=400,
                 detail=(
-                    "Không thể đọc nội dung tệp ngữ cảnh đã chọn. Hãy tải lại tệp "
-                    "hoặc tắt chế độ Nạp trực tiếp ngữ cảnh đối chiếu."
+                    "Không thể đọc nội dung ngữ cảnh đã chọn. Hãy kiểm tra văn bản, "
+                    "URL hoặc tải lại tệp."
                 ),
             )
 
         clean_user_display = core.deduplicate_text_urls("\n".join(user_display_parts).strip()) or (
             media_metadata_list[0]["filename"] if media_metadata_list else "Kiểm duyệt dữ liệu"
         )
+        all_media_metadata = [*media_metadata_list, *context_media_meta]
         session_title = core.build_fast_session_title(
             raw_prompt_text or clean_user_display,
             clean_parsed_urls,
@@ -3355,7 +3505,7 @@ async def chat_endpoint(
                 user_query=clean_user_display,
                 raw_prompt=raw_prompt_text,
                 urls=clean_parsed_urls,
-                media_meta=media_metadata_list,
+                media_meta=all_media_metadata,
                 scraped_content=crawled_url_text,
                 session_title=session_title,
                 url_titles=parsed_url_titles,
@@ -3456,8 +3606,12 @@ async def chat_endpoint(
                     contents=context_data,
                     context_files_content=context_files_content,
                     use_uploaded_context=use_uploaded_context,
+                    reference_context_parts=reference_context_parts,
+                    reference_context_text=reference_context_text,
+                    context_urls=clean_context_urls,
+                    context_media_meta=context_media_meta,
                     user_display_query=clean_user_display,
-                    media_meta=media_metadata_list,
+                    media_meta=all_media_metadata,
                     report_id=final_report_id,
                     raw_prompt=raw_prompt_text,
                     urls=clean_parsed_urls,

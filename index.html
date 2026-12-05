@@ -2219,6 +2219,88 @@
             color: var(--accent-rose);
             font-weight: 700;
         }
+        #contextModal { z-index: 210; }
+        #cameraModal { z-index: 450; }
+        #lightboxModal { z-index: 500 !important; }
+        .context-modal { box-sizing: border-box; width: 760px; max-width: 96%; }
+        .context-intro {
+            color: var(--text-secondary);
+            font-size: 0.84rem;
+            line-height: 1.55;
+        }
+        .context-tools { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+        .context-tools .icon-btn {
+            width: auto;
+            height: auto;
+            min-height: 38px;
+            padding: 8px 12px;
+            gap: 7px;
+            border-radius: 9px;
+            font-size: 0.8rem;
+        }
+        #contextPreviews { max-height: 32vh; }
+        #contextInput {
+            min-height: 190px;
+            width: 100%;
+            resize: vertical;
+            padding: 12px 14px;
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            background: var(--input-bg);
+            color: var(--text-primary);
+            font: inherit;
+            line-height: 1.55;
+        }
+        #contextInput:focus {
+            outline: 2px solid color-mix(in srgb, var(--accent-cyan) 55%, transparent);
+            border-color: var(--accent-cyan);
+        }
+        .active-context-card {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 9px 12px;
+            border: 1px solid color-mix(in srgb, var(--accent-cyan) 52%, var(--border));
+            border-radius: 12px;
+            background: color-mix(in srgb, var(--accent-cyan) 10%, var(--bg-card));
+            color: var(--text-primary);
+            cursor: pointer;
+        }
+        .active-context-card[hidden] { display: none; }
+        .active-context-copy { min-width: 0; display: grid; gap: 3px; }
+        .active-context-label { display: flex; align-items: center; gap: 7px; color: var(--accent-cyan); font-size: 0.78rem; font-weight: 800; }
+        .active-context-summary { color: var(--text-secondary); font-size: 0.72rem; overflow-wrap: anywhere; }
+        .active-context-warning { color: var(--accent-rose); }
+        .active-context-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+        .active-context-edit, .active-context-remove {
+            min-height: 32px;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            background: var(--bg-card);
+            color: var(--text-primary);
+            cursor: pointer;
+        }
+        .active-context-edit { padding: 5px 9px; font-size: 0.72rem; font-weight: 700; }
+        .active-context-remove { width: 30px; padding: 0; color: var(--text-secondary); font-size: 1.1rem; }
+        .active-context-edit:hover, .active-context-remove:hover { border-color: var(--accent-cyan); color: var(--accent-cyan); }
+        .user-context-block {
+            margin-bottom: 10px;
+            padding: 9px 11px;
+            border: 1px solid rgba(255,255,255,0.28);
+            border-radius: 10px;
+            background: rgba(15,23,42,0.14);
+        }
+        .user-context-heading { display: flex; align-items: center; gap: 7px; margin-bottom: 5px; font-size: 0.78rem; font-weight: 800; }
+        .user-context-text { margin-top: 6px; font-size: 0.8rem; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+        .user-context-files { display: flex; flex-wrap: wrap; gap: 6px; }
+        .user-context-file { padding: 4px 7px; border-radius: 6px; background: rgba(255,255,255,0.14); font-size: 0.72rem; overflow-wrap: anywhere; }
+        @media (max-width: 767px) {
+            .context-modal { width: 100vw !important; max-width: 100vw !important; }
+            #contextPreviews { max-height: 28dvh; }
+            #contextInput { min-height: 32dvh; }
+            .active-context-card { align-items: flex-start; }
+        }
         @media (max-width: 560px) {
             .file-preview-item { flex-basis: 100%; max-width: 100%; }
             .uploaded-context-banner { font-size: 0.74rem; }
@@ -7032,10 +7114,19 @@
     <!-- FLOATING MULTIMODAL DOCK: THANH NHẬP LIỆU NỔI DƯỚI ĐÁY WORKSPACE -->
     <div class="input-container floating-dock-container" id="inputContainer">
         <div class="input-box floating-dock-box">
-            <div class="attachments-preview" id="previews"></div>
-            <div class="uploaded-context-banner" id="uploadedContextBanner" role="status" aria-live="polite" hidden>
-                Đang dùng tệp đính kèm làm ngữ cảnh đối chiếu trực tiếp thay cho tìm kiếm Exa cho câu hỏi chính. Hãy đính kèm ít nhất một tệp có nội dung cần đối chiếu.
+            <div class="active-context-card" id="activeContextCard" role="button" tabindex="0"
+                 onclick="openContextModal()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openContextModal();}" hidden>
+                <div class="active-context-copy">
+                    <span class="active-context-label"><i class="fa-solid fa-book-open" aria-hidden="true"></i> Ngữ cảnh đối chiếu đang bật</span>
+                    <span class="active-context-summary" id="activeContextSummary"></span>
+                </div>
+                <div class="active-context-actions">
+                    <button type="button" class="active-context-edit" onclick="event.stopPropagation();openContextModal()">Chỉnh sửa</button>
+                    <button type="button" class="active-context-remove" aria-label="Xóa ngữ cảnh đối chiếu"
+                            onclick="clearActiveContext(event)">×</button>
+                </div>
             </div>
+            <div class="attachments-preview" id="previews"></div>
             <textarea id="userInput" placeholder="Nhập câu hỏi, dán link hoặc tệp tin để kiểm duyệt với tìm kiếm web..." oninput="autoDetectAndCleanLinks(this)"></textarea>
             <div class="input-actions">
                 <div class="btn-group">
@@ -7045,7 +7136,7 @@
                     <button type="button" class="icon-btn" title="Chụp ảnh trực tiếp từ Camera" onclick="openCamera()" aria-label="Chụp ảnh từ camera">
                         <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h3l2-3h6l2 3h3a2 2 0 0 1 2 2v10H2V9a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="4"/></svg>
                     </button>
-                    <button type="button" class="icon-btn uploaded-context-toggle" id="toggleUploadedContextBtn" title="Bật/tắt nạp trực tiếp ngữ cảnh đối chiếu" aria-label="Nạp trực tiếp ngữ cảnh đối chiếu" aria-pressed="false" onclick="toggleUploadedContextMode()">
+                    <button type="button" class="icon-btn" id="toggleUploadedContextBtn" title="Thêm ngữ cảnh đối chiếu" aria-label="Thêm ngữ cảnh đối chiếu" onclick="openContextModal()">
                         <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5v-15Z"/><path d="M4 5.5v15A2.5 2.5 0 0 1 6.5 18H20M8 7h8M8 10h8M8 13h5"/></svg>
                     </button>
                     <input type="file" id="fileInput" multiple accept="image/*,video/*,audio/wav,audio/mpeg,application/pdf,application/x-pdf,.wav,.mp3,.pdf,.docx,.doc,.xlsx,.xls,.txt,.csv" style="display:none" onchange="filesSelected(event)">
@@ -7060,6 +7151,41 @@
         </div>
     </div>
 </div> <!-- KẾT THÚC .main-container -->
+
+<div class="modal-overlay" id="contextModal" onclick="if(event.target===this)closeContextModal()">
+    <div class="modal context-modal" role="dialog" aria-modal="true" aria-labelledby="contextModalTitle">
+        <div class="modal-header">
+            <div>
+                <h3 id="contextModalTitle" style="font-size:1.05rem;font-weight:800;color:var(--accent-cyan);">
+                    <i class="fa-solid fa-book-open" aria-hidden="true"></i> Ngữ cảnh đối chiếu
+                </h3>
+                <div class="context-intro">Nạp tài liệu hoặc thông tin tham chiếu riêng. Nội dung này không phải prompt cần kiểm chứng.</div>
+            </div>
+            <button type="button" class="icon-btn" onclick="closeContextModal()" aria-label="Đóng ngữ cảnh">×</button>
+        </div>
+        <div class="modal-body">
+            <div class="context-tools" role="group" aria-label="Thêm dữ liệu ngữ cảnh">
+                <button type="button" class="icon-btn" onclick="document.getElementById('contextFileInput').click()">
+                    <i class="fa-solid fa-paperclip" aria-hidden="true"></i> Đính kèm tệp
+                </button>
+                <button type="button" class="icon-btn" onclick="openCamera('context')">
+                    <i class="fa-solid fa-camera" aria-hidden="true"></i> Chụp ảnh
+                </button>
+            </div>
+            <div class="attachments-preview" id="contextPreviews"></div>
+            <textarea id="contextInput" placeholder="Nhập hoặc dán nội dung, công văn, trích đoạn hay URL dùng làm ngữ cảnh đối chiếu..."
+                      oninput="autoDetectAndCleanContextLinks(this)"></textarea>
+            <input type="file" id="contextFileInput" multiple
+                   accept="image/*,video/*,audio/wav,audio/mpeg,application/pdf,application/x-pdf,.wav,.mp3,.pdf,.docx,.doc,.xlsx,.xls,.txt,.csv"
+                   style="display:none" onchange="contextFilesSelected(event)">
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="send-btn btn-secondary" onclick="clearContextDraft()">Xóa ngữ cảnh</button>
+            <button type="button" class="send-btn btn-secondary" onclick="closeContextModal()">Đóng / Hủy</button>
+            <button type="button" class="send-btn" onclick="applyContextDraft()">Áp dụng ngữ cảnh</button>
+        </div>
+    </div>
+</div>
 
 <!-- ====================================================================== -->
 <!-- 🌐 1. MODAL DIỄN ĐÀN CỘNG ĐỒNG                                          -->
